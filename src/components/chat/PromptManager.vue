@@ -392,6 +392,7 @@ import {
 import {
   ElMessage, ElMessageBox, type FormInstance, type FormRules
 } from 'element-plus'
+import { getConfigValue, setConfigValue } from '../../utils/configStorage'
 
 interface Prompt {
   id: string
@@ -573,9 +574,9 @@ const formatDate = (dateString?: string): string => {
 
 const loadPrompts = (): void => {
   try {
-    const stored = localStorage.getItem('prompts')
+    const stored = getConfigValue<Prompt[] | null>('prompts', null)
     if (stored) {
-      prompts.value = JSON.parse(stored)
+      prompts.value = stored
     } else {
       prompts.value = [...defaultPrompts]
       savePrompts()
@@ -586,9 +587,9 @@ const loadPrompts = (): void => {
   }
 
   try {
-    const storedCategories = localStorage.getItem('categories')
+    const storedCategories = getConfigValue<string[] | null>('categories', null)
     if (storedCategories) {
-      categories.value = JSON.parse(storedCategories)
+      categories.value = storedCategories
     } else {
       const categorySet = new Set(prompts.value.map((p) => p.category))
       categories.value = Array.from(categorySet).sort()
@@ -603,7 +604,7 @@ const loadPrompts = (): void => {
 
 const savePrompts = (): void => {
   try {
-    localStorage.setItem('prompts', JSON.stringify(prompts.value))
+    setConfigValue('prompts', prompts.value)
   } catch (error) {
     console.error('保存 prompts 失败:', error)
     ElMessage.error('保存失败')
@@ -612,7 +613,7 @@ const savePrompts = (): void => {
 
 const saveCategories = (): void => {
   try {
-    localStorage.setItem('categories', JSON.stringify(categories.value))
+    setConfigValue('categories', categories.value)
   } catch (error) {
     console.error('保存分类失败:', error)
     ElMessage.error('保存分类失败')

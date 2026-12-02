@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import type {
   ReviewResult, ReviewConfig, ReviewProgress, ReviewStatus
 } from '../types/review'
+import { getConfigValue, setConfigValue } from '../utils/configStorage'
 
 /**
  * 评审状态管理
@@ -50,18 +51,14 @@ export const useReviewStore = defineStore('review', () => {
 
   function updateConfig(newConfig: Partial<ReviewConfig>) {
     config.value = { ...config.value, ...newConfig }
-    try {
-      localStorage.setItem('review-config', JSON.stringify(config.value))
-    } catch { /* ignore */ }
+    setConfigValue('review-config', config.value)
   }
 
   function loadConfig() {
-    try {
-      const stored = localStorage.getItem('review-config')
-      if (stored) {
-        config.value = { ...config.value, ...JSON.parse(stored) }
-      }
-    } catch { /* ignore */ }
+    const stored = getConfigValue<Partial<ReviewConfig> | null>('review-config', null)
+    if (stored) {
+      config.value = { ...config.value, ...stored }
+    }
   }
 
   loadConfig()

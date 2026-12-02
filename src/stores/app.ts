@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { UserPreferences, LayoutConfig } from '../types'
+import { getConfigValue, setConfigValue } from '../utils/configStorage'
 
 /**
  * 应用主状态管理
@@ -78,9 +79,9 @@ export const useAppStore = defineStore('app', () => {
    */
   const loadUserPreferences = async(): Promise<void> => {
     try {
-      const saved = localStorage.getItem('userPreferences')
+      const saved = getConfigValue<Partial<UserPreferences> | null>('userPreferences', null)
       if (saved) {
-        userPreferences.value = { ...userPreferences.value, ...JSON.parse(saved) }
+        userPreferences.value = { ...userPreferences.value, ...saved }
       }
     } catch (error) {
       console.error('Failed to load user preferences:', error)
@@ -92,7 +93,7 @@ export const useAppStore = defineStore('app', () => {
    */
   const saveUserPreferences = async(): Promise<void> => {
     try {
-      localStorage.setItem('userPreferences', JSON.stringify(userPreferences.value))
+      setConfigValue('userPreferences', userPreferences.value)
     } catch (error) {
       console.error('Failed to save user preferences:', error)
     }
@@ -103,9 +104,9 @@ export const useAppStore = defineStore('app', () => {
    */
   const loadLayoutConfig = async(): Promise<void> => {
     try {
-      const saved = localStorage.getItem('layoutConfig')
+      const saved = getConfigValue<Partial<LayoutConfig> | null>('layoutConfig', null)
       if (saved) {
-        layoutConfig.value = { ...layoutConfig.value, ...JSON.parse(saved) }
+        layoutConfig.value = { ...layoutConfig.value, ...saved }
       }
     } catch (error) {
       console.error('Failed to load layout config:', error)
@@ -117,7 +118,7 @@ export const useAppStore = defineStore('app', () => {
    */
   const saveLayoutConfig = async(): Promise<void> => {
     try {
-      localStorage.setItem('layoutConfig', JSON.stringify(layoutConfig.value))
+      setConfigValue('layoutConfig', layoutConfig.value)
     } catch (error) {
       console.error('Failed to save layout config:', error)
     }

@@ -296,6 +296,7 @@ import { messageDispatcher } from '../../services/MessageDispatcher'
 import { reviewService } from '../../services/ReviewService'
 import type { MessageSendResult } from '../../services/MessageDispatcher'
 import type { AIProvider } from '@/types'
+import { getConfigValue, setConfigValue } from '@/utils/configStorage'
 import PromptManager from './PromptManager.vue'
 
 const chatStore = useChatStore()
@@ -731,10 +732,10 @@ const savePreferredHeight = (): void => {
   const metrics = getTextareaMetrics()
   if (metrics) {
     preferredHeight.value = metrics.textarea.offsetHeight
-    localStorage.setItem('textarea-preferred-height', JSON.stringify({
+    setConfigValue('textarea-preferred-height', {
       height: preferredHeight.value,
       isExpanded: isExpanded.value
-    }))
+    })
   }
 }
 
@@ -743,12 +744,15 @@ const savePreferredHeight = (): void => {
  */
 const loadPreferredHeight = (): void => {
   try {
-    const stored = localStorage.getItem('textarea-preferred-height')
+    const stored = getConfigValue<{ height?: number; isExpanded?: boolean } | null>(
+      'textarea-preferred-height',
+      null
+    )
     if (!stored) return
 
-    const { height, isExpanded: expanded } = JSON.parse(stored)
-    preferredHeight.value = height
-    isExpanded.value = expanded
+    const { height, isExpanded: expanded } = stored
+    preferredHeight.value = height ?? null
+    isExpanded.value = expanded ?? false
 
     const metrics = getTextareaMetrics()
     if (!metrics) return
@@ -772,9 +776,7 @@ const loadPreferredHeight = (): void => {
  */
 const saveQuickPrompt = (): void => {
   try {
-    localStorage.setItem('quick-prompt', JSON.stringify({
-      content: quickPrompt.value
-    }))
+    setConfigValue('quick-prompt', { content: quickPrompt.value })
   } catch (error) {
     console.error('保存快捷 Prompt 失败:', error)
   }
@@ -785,10 +787,9 @@ const saveQuickPrompt = (): void => {
  */
 const loadQuickPrompt = (): void => {
   try {
-    const stored = localStorage.getItem('quick-prompt')
-    if (stored) {
-      const { content } = JSON.parse(stored)
-      quickPrompt.value = content
+    const stored = getConfigValue<{ content?: string } | null>('quick-prompt', null)
+    if (stored?.content) {
+      quickPrompt.value = stored.content
     } else {
       // 如果没有保存的快捷 Prompt，使用默认值
       quickPrompt.value = DEFAULT_PROMPT

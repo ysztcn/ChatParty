@@ -1,30 +1,19 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { CardConfig } from '../types'
+import type { CardConfig, GridLayout } from '../types'
 import type { DisplayLayout } from '../types/ipc'
+import { getConfigValue, setConfigValue } from '../utils/configStorage'
 
 /**
  * 读取输入框某块的折叠状态
  */
-const loadCollapsedState = (key: string): boolean => {
-  try {
-    const stored = localStorage.getItem(key)
-    return stored !== null ? JSON.parse(stored) : false
-  } catch (error) {
-    console.error('读取输入框折叠状态失败:', error)
-    return false
-  }
-}
+const loadCollapsedState = (key: string): boolean => getConfigValue<boolean>(key, false)
 
 /**
  * 保存输入框某块的折叠状态
  */
 const saveCollapsedState = (key: string, collapsed: boolean): void => {
-  try {
-    localStorage.setItem(key, JSON.stringify(collapsed))
-  } catch (error) {
-    console.error('保存输入框折叠状态失败:', error)
-  }
+  setConfigValue(key, collapsed)
 }
 
 /**
@@ -431,7 +420,7 @@ export const useLayoutStore = defineStore('layout', () => {
         cardConfigs: cardConfigs.value,
         gridSettings: gridSettings.value
       }
-      localStorage.setItem('chatallai_layout_config', JSON.stringify(config))
+      setConfigValue('chatallai_layout_config', config)
     } catch (error) {
       console.error('Failed to save layout config:', error)
     }
@@ -442,9 +431,12 @@ export const useLayoutStore = defineStore('layout', () => {
    */
   const loadLayoutConfig = (): void => {
     try {
-      const saved = localStorage.getItem('chatallai_layout_config')
-      if (saved) {
-        const config = JSON.parse(saved)
+      const config = getConfigValue<{
+        cardConfigs?: Record<string, CardConfig>
+        gridSettings?: Partial<GridLayout>
+      } | null>('chatallai_layout_config', null)
+
+      if (config) {
         if (config.cardConfigs) {
           cardConfigs.value = config.cardConfigs
         }

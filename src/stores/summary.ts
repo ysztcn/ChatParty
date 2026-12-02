@@ -15,6 +15,7 @@ import type {
   SummaryHistoryItem,
   AIResponse
 } from '../types/summary'
+import { getConfigValue, setConfigValue } from '../utils/configStorage'
 
 /**
  * 总结状态管理
@@ -232,31 +233,18 @@ export const useSummaryStore = defineStore('summary', () => {
    * 保存历史记录到本地存储
    */
   const saveHistoryToStorage = (): void => {
-    try {
-      localStorage.setItem('summary-history', JSON.stringify(history.value))
-    } catch (error) {
-      console.error('保存总结历史记录失败:', error)
-    }
+    setConfigValue('summary-history', history.value)
   }
 
   /**
    * 从本地存储加载历史记录
    */
   const loadHistoryFromStorage = (): void => {
-    try {
-      const stored = localStorage.getItem('summary-history')
-      if (stored) {
-        const parsed = JSON.parse(stored)
-        // 转换日期字符串为Date对象
-        history.value = parsed.map((item: SummaryHistoryItem) => ({
-          ...item,
-          timestamp: new Date(item.timestamp)
-        }))
-      }
-    } catch (error) {
-      console.error('加载总结历史记录失败:', error)
-      history.value = []
-    }
+    const parsed = getConfigValue<SummaryHistoryItem[]>('summary-history', [])
+    history.value = parsed.map((item: SummaryHistoryItem) => ({
+      ...item,
+      timestamp: new Date(item.timestamp)
+    }))
   }
 
   /**

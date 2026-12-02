@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import type {
   DiscussionSession, DiscussionConfig, DiscussionProgress, DiscussionUtterance
 } from '../types/discussion'
+import { getConfigValue, setConfigValue } from '../utils/configStorage'
 
 /**
  * 多模型对话讨论状态管理
@@ -91,18 +92,14 @@ export const useDiscussionStore = defineStore('discussion', () => {
 
   function updateConfig(newConfig: Partial<DiscussionConfig>) {
     config.value = { ...config.value, ...newConfig }
-    try {
-      localStorage.setItem('discussion-config', JSON.stringify(config.value))
-    } catch { /* ignore */ }
+    setConfigValue('discussion-config', config.value)
   }
 
   function loadConfig() {
-    try {
-      const stored = localStorage.getItem('discussion-config')
-      if (stored) {
-        config.value = { ...config.value, ...JSON.parse(stored) }
-      }
-    } catch { /* ignore */ }
+    const stored = getConfigValue<Partial<DiscussionConfig> | null>('discussion-config', null)
+    if (stored) {
+      config.value = { ...config.value, ...stored }
+    }
   }
 
   loadConfig()

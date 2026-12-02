@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { Agent, Skill } from '../types/agent'
 import { defaultAgents, defaultSkills } from '../config/defaultAgents'
+import { getConfigValue, setConfigValue } from '../utils/configStorage'
 
 /**
  * Agent/Skill 状态管理
@@ -117,34 +118,30 @@ export const useAgentStore = defineStore('agent', () => {
    * 保存状态到localStorage
    */
   function saveState() {
-    try {
-      const state = {
-        activeAgentId: activeAgent.value?.id || null,
-        activeSkillIds: activeSkills.value.map((s) => s.id)
-      }
-      localStorage.setItem('agent-skill-state', JSON.stringify(state))
-    } catch (error) {
-      console.error('保存Agent/Skill状态失败:', error)
+    const state = {
+      activeAgentId: activeAgent.value?.id || null,
+      activeSkillIds: activeSkills.value.map((s) => s.id)
     }
+    setConfigValue('agent-skill-state', state)
   }
 
   /**
-   * 从localStorage恢复状态
+   * 从存储恢复状态
    */
   function loadState() {
-    try {
-      const stored = localStorage.getItem('agent-skill-state')
-      if (stored) {
-        const state = JSON.parse(stored)
-        if (state.activeAgentId) {
-          activeAgent.value = agents.value.find((a) => a.id === state.activeAgentId) || null
-        }
-        if (state.activeSkillIds) {
-          activeSkills.value = skills.value.filter((s) => state.activeSkillIds.includes(s.id))
-        }
-      }
-    } catch (error) {
-      console.error('加载Agent/Skill状态失败:', error)
+    const state = getConfigValue<{
+      activeAgentId?: string | null
+      activeSkillIds?: string[]
+    } | null>('agent-skill-state', null)
+
+    if (!state) return
+
+    if (state.activeAgentId) {
+      activeAgent.value = agents.value.find((a) => a.id === state.activeAgentId) || null
+    }
+    const skillIds = state.activeSkillIds
+    if (skillIds) {
+      activeSkills.value = skills.value.filter((s) => skillIds.includes(s.id))
     }
   }
 

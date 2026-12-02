@@ -6,6 +6,7 @@ import 'element-plus/dist/index.css'
 import './styles/global.css'
 import App from './App.vue'
 import router from './router'
+import { initializeConfigStorage } from './utils/configStorage'
 
 const app = createApp(App)
 const pinia = createPinia()
@@ -23,4 +24,12 @@ app.use(ElementPlus, {
   zIndex: 3000
 })
 
-app.mount('#app')
+const bootstrap = async(): Promise<void> => {
+  await initializeConfigStorage()
+  app.mount('#app')
+}
+
+bootstrap().catch((error) => {
+  console.error('应用初始化失败:', error)
+  app.mount('#app')
+})
