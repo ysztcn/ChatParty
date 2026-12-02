@@ -78,15 +78,33 @@ function getKimiScript(escapedMessage: string): string {
           }
         } 
 
+    // 新版 kimi 首页发送后不会自动跳转到新会话，回复无法从首页提取；
+    // 发送后轮询侧边栏，出现新会话（首项链接变化）时点击进入
+    function navigateToNewConversation(beforeHref) {
+        let tries = 0;
+        const timer = setInterval(() => {
+            tries++;
+            const first = document.querySelector('a.next-sidebar-history-item__link');
+            if (first && first.href && first.href !== beforeHref) {
+                clearInterval(timer);
+                first.click();
+                return;
+            }
+            if (tries > 16) clearInterval(timer);
+        }, 500);
+    }
+
     function sendKimiMessage(text = '${escapedMessage}') {
         const result = setKimiInputValue(text);
         console.log(result);
+        const beforeHref = (document.querySelector('a.next-sidebar-history-item__link') || {}).href || null;
         setTimeout(() => {
             const sendButton = document.querySelector('[class="send-button-container"]')
             
             if (sendButton && !sendButton.disabled) {
                 sendButton.click();
                 console.log('已点击发送按钮');
+                navigateToNewConversation(beforeHref);
             } else {
                 console.error('未找到可用的发送按钮或按钮被禁用');
                 console.log('找到的按钮:', sendButton);
@@ -422,7 +440,6 @@ function getQwenScript(escapedMessage: string): string {
   return `
     (function() {
       const MESSAGE = '${escapedMessage}';
-      const INPUT_SEND_DELAY_MS = 300;
 
       function isVisible(el) {
         if (!el) return false;
@@ -525,8 +542,36 @@ function getQwenScript(escapedMessage: string): string {
         return candidates.length > 0 ? candidates[candidates.length - 1] : null;
       }
 
+      // 新版千问使用 Slate 编辑器，合成 DOM 事件不会更新其内部 model，发送按钮会一直 disabled。
+      // 通过 React fiber 拿到 Slate editor 实例，用其 API 写入文本，可让按钮恢复可用。
+      function setViaSlateEditor(el, message) {
+        try {
+          const fiberKey = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+          let fiber = fiberKey ? el[fiberKey] : null;
+          for (let depth = 0; fiber && depth < 40; depth++, fiber = fiber.return) {
+            const props = fiber.memoizedProps;
+            if (props && props.editor && typeof props.editor.insertText === 'function') {
+              const editor = props.editor;
+              editor.children = [{ type: 'paragraph', children: [{ text: '' }] }];
+              editor.selection = { anchor: { path: [0, 0], offset: 0 }, focus: { path: [0, 0], offset: 0 } };
+              editor.insertText(message);
+              editor.onChange();
+              return true;
+            }
+          }
+        } catch (e) {
+          console.warn('[Qwen] Slate fallback failed:', e);
+        }
+        return false;
+      }
+
       function send(el) {
-        const btn = findSendButton(el);
+        let btn = findSendButton(el);
+        if (!btn || btn.disabled) {
+          if (setViaSlateEditor(el, MESSAGE)) {
+            btn = findSendButton(el);
+          }
+        }
         if (btn) {
           try {
             btn.disabled = false;
@@ -553,8 +598,13 @@ function getQwenScript(escapedMessage: string): string {
       }
 
       try {
+        // Slate 编辑器优先走实例 API，DOM 合成事件不会更新其内部 model
+        if (setViaSlateEditor(found.el, MESSAGE)) {
+          setTimeout(() => { send(found.el); }, 500);
+          return true;
+        }
         setValue(found.el, found.type);
-        setTimeout(() => { send(found.el); }, INPUT_SEND_DELAY_MS);
+        setTimeout(() => { send(found.el); }, 500);
         return true;
       } catch (e) {
         console.error('[Qwen] Error during send:', e);
@@ -645,11 +695,13 @@ function getCopilotScript(escapedMessage: string): string {
           }
           if (!inserted) {
             el.textContent = MESSAGE;
-          }
-          try {
-            el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'insertText', data: MESSAGE }));
-          } catch (e) {
-            el.dispatchEvent(new Event('input', { bubbles: true }));
+            // 仅在 execCommand 失败的兜底路径派发合成 input 事件；
+            // Fluent 编辑器会把带 data 的合成 input 事件当作一次额外插入，导致文本重复
+            try {
+              el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'insertText', data: MESSAGE }));
+            } catch (e) {
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            }
           }
         }
       }

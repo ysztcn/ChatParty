@@ -115,6 +115,10 @@ function getKimiLastMessageScript(): string {
     ${htmlToMarkdownHelper}
     ${visibilityHelper}
     const selectors = [
+      '.segment-assistant .markdown-container',
+      '.segment-assistant .segment-content-box [class*="markdown"]',
+      '.segment-assistant .segment-content',
+      '.segment-content-box',
       '.segment-content',
       '[class*="markdown"]'
     ];
@@ -124,7 +128,7 @@ function getKimiLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -135,6 +139,8 @@ function getGrokLastMessageScript(): string {
     ${htmlToMarkdownHelper}
     ${visibilityHelper}
     const selectors = [
+      '[data-streamdown-chat-markdown]',
+      '[data-markdown-row]',
       '.response-content-markdown',
       '[class*="markdown"]'
     ];
@@ -144,7 +150,7 @@ function getGrokLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -164,7 +170,7 @@ function getDeepSeekLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -318,7 +324,7 @@ function getQwenLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -342,7 +348,7 @@ function getCopilotLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -362,7 +368,7 @@ function getGLMLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -382,7 +388,7 @@ function getYuanBaoLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -402,7 +408,7 @@ function getMiromindLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -427,7 +433,7 @@ function getGeminiLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -438,6 +444,7 @@ function getChatGPTLastMessageScript(): string {
     ${htmlToMarkdownHelper}
     ${visibilityHelper}
     const selectors = [
+      '[data-dil-response]',
       '[data-message-author-role="assistant"]',
       '[class*="markdown"]',
       '.agent-turn',
@@ -450,7 +457,7 @@ function getChatGPTLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
@@ -470,7 +477,7 @@ function getMimoLastMessageScript(): string {
       const lastMessage = __getLastVisibleMessage(messages);
       if (!lastMessage) continue;
       const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 10) return text;
+      if (text.length > 0) return text;
     }
     return '';
   })()`
