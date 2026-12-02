@@ -3,29 +3,10 @@
  */
 
 /**
- * Cookie接口
+ * 登录状态
+ * unverified 表示分区里有登录数据，但页面尚未验证
  */
-export interface Cookie {
-  name: string
-  value: string
-  domain: string
-  path: string
-  expires?: number
-  httpOnly?: boolean
-  secure?: boolean
-}
-
-/**
- * 会话数据接口
- */
-export interface SessionData {
-  cookies: Cookie[]
-  localStorage: Record<string, string>
-  sessionStorage: Record<string, string>
-  isActive: boolean
-  lastActiveTime: Date
-  loginUrl?: string
-}
+export type LoginStatus = 'logged-in' | 'logged-out' | 'unverified'
 
 /**
  * 消息接口
@@ -50,25 +31,13 @@ export interface AIProvider {
   url: string
   icon: string
   isLoggedIn: boolean
-  sessionData: SessionData
+  loginStatus?: LoginStatus
   webviewId: string
   isEnabled: boolean
   loadingState: 'idle' | 'loading' | 'loaded' | 'error'
   lastError?: string
   retryCount?: number
   lastActiveTime?: Date
-}
-
-/**
- * 会话接口
- */
-export interface Session {
-  providerId: string
-  cookies: Cookie[]
-  localStorage: Record<string, string>
-  sessionStorage: Record<string, string>
-  isActive: boolean
-  expiresAt?: Date
 }
 
 /**

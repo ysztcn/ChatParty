@@ -137,13 +137,6 @@ export class MessageDispatcher extends BrowserEventEmitter {
             url: '',
             icon: '',
             isLoggedIn: true,
-            sessionData: {
-              cookies: [],
-              localStorage: {},
-              sessionStorage: {},
-              isActive: true,
-              lastActiveTime: new Date()
-            },
             isEnabled: true,
             loadingState: 'loaded'
           }

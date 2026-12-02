@@ -20,11 +20,11 @@
         >
         <span class="provider-name">{{ props.provider.name }}</span>
         <el-tag
-          :type="props.provider.isLoggedIn ? 'success' : 'info'"
+          :type="statusTagType"
           size="small"
           class="status-tag"
         >
-          {{ props.provider.isLoggedIn ? '已登录' : '未登录' }}
+          {{ statusText }}
         </el-tag>
       </div>
 
@@ -255,7 +255,8 @@ import {
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import WebView from '../webview/WebView.vue'
-import type { AIProvider, CardConfig } from '../../types'
+import type { AIProvider, CardConfig, LoginStatus } from '../../types'
+import { getConfigValue, setConfigValue } from '../../utils/configStorage'
 import { useChatStore, useLayoutStore } from '../../stores'
 
 // Props
@@ -295,6 +296,23 @@ const proxyConfig = ref({
 })
 
 // 计算属性
+const loginStatus = computed<LoginStatus>(() => {
+  if (props.provider.loginStatus) return props.provider.loginStatus
+  return props.provider.isLoggedIn ? 'logged-in' : 'logged-out'
+})
+
+const statusTagType = computed(() => {
+  if (loginStatus.value === 'logged-in') return 'success'
+  if (loginStatus.value === 'unverified') return 'warning'
+  return 'info'
+})
+
+const statusText = computed(() => {
+  if (loginStatus.value === 'logged-in') return '已登录'
+  if (loginStatus.value === 'unverified') return '待验证'
+  return '未登录'
+})
+
 const sendingStatus = computed(() => chatStore.sendingStatus[props.provider.id] || 'idle')
 
 const cardStyle = computed(() => {
@@ -576,17 +594,18 @@ const handleWebViewError = (error: string): void => {
 /**
  * 登录状态变化处理
  */
-const handleLoginStatusChanged = (isLoggedIn: boolean): void => {
+const handleLoginStatusChanged = (status: LoginStatus): void => {
   // 只有在状态真正发生变化时才更新
-  if (props.provider.isLoggedIn !== isLoggedIn) {
-    chatStore.updateProviderLoginStatus(props.provider.id, isLoggedIn)
-    console.log(`Login status changed for ${props.provider.name}: ${isLoggedIn}`)
+  if (props.provider.loginStatus !== status) {
+    chatStore.updateProviderLoginStatus(props.provider.id, status)
+    console.log(`Login status changed for ${props.provider.name}: ${status}`)
 
     // 触发全局登录状态变化事件，让UnifiedInput组件能够监听
     const loginStatusChangedEvent = new CustomEvent('login-status-changed', {
       detail: {
         providerId: props.provider.id,
-        isLoggedIn
+        isLoggedIn: status === 'logged-in',
+        status
       }
     })
     window.dispatchEvent(loginStatusChangedEvent)
@@ -715,11 +734,10 @@ const saveProxyConfig = async(): Promise<void> => {
 const loadProxyConfig = (): void => {
   try {
     const key = `proxy-config-${props.provider.id}`
-    const storedConfig = localStorage.getItem(key)
+    const storedConfig = getConfigValue<Record<string, unknown> | null>(key, null)
     if (storedConfig) {
-      const config = JSON.parse(storedConfig)
-      proxyConfig.value = { ...proxyConfig.value, ...config }
-      console.log(`Loaded proxy config for ${props.provider.name} from storage:`, config)
+      proxyConfig.value = { ...proxyConfig.value, ...storedConfig }
+      console.log(`Loaded proxy config for ${props.provider.name} from storage:`, storedConfig)
     } else {
       console.log(`No proxy config found for ${props.provider.name} in storage`)
     }
@@ -734,7 +752,7 @@ const loadProxyConfig = (): void => {
 const saveProxyConfigToStorage = (): void => {
   try {
     const key = `proxy-config-${props.provider.id}`
-    localStorage.setItem(key, JSON.stringify(proxyConfig.value))
+    setConfigValue(key, proxyConfig.value)
     console.log(`Saved proxy config for ${props.provider.name} to storage:`, proxyConfig.value)
   } catch (error) {
     console.error(`Failed to save proxy config for ${props.provider.name} to storage:`, error)

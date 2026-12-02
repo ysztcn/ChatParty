@@ -49,9 +49,10 @@ import {
 } from 'vue'
 import { Loading, Warning } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import type { AIProvider } from '@/types'
+import type { AIProvider, LoginStatus } from '@/types'
 import { getSendMessageScript } from '@/utils/MessageScripts.ts'
 import { getLoginCheckScript } from '@/utils/LoginCheckScripts.ts'
+import { getConfigValue } from '@/utils/configStorage'
 
 // Props
 interface Props {
@@ -72,7 +73,7 @@ interface Emits {
   (e: 'ready'): void
   (e: 'loading', loading: boolean): void
   (e: 'error', error: string): void
-  (e: 'login-status-changed', isLoggedIn: boolean): void
+  (e: 'login-status-changed', status: LoginStatus): void
   (e: 'title-changed', title: string): void
   (e: 'url-changed', url: string): void
 }
@@ -86,9 +87,7 @@ const errorMessage = ref('')
 const webviewElement = ref<Electron.WebviewTag | null>(null)
 const retryCount = ref(0)
 const maxRetries = 3
-const saveSessionTimer = ref<NodeJS.Timeout | null>(null)
 const loginCheckTimer = ref<NodeJS.Timeout | null>(null)
-const sessionLoaded = ref(false)
 const isInitialLoad = ref(true)
 const currentUrl = ref('')
 
@@ -194,15 +193,16 @@ interface StoredProxyConfig {
 const applyStoredProxy = async(): Promise<void> => {
   if (!window.electronAPI) return
 
-  const stored = localStorage.getItem(`proxy-config-${originalProviderId.value}`)
-  const config: StoredProxyConfig = stored
-    ? JSON.parse(stored)
-    : {
-      enabled: false,
-      protocol: 'http',
-      address: '127.0.0.1',
-      port: '7897'
-    }
+  const stored = getConfigValue<StoredProxyConfig | null>(
+    `proxy-config-${originalProviderId.value}`,
+    null
+  )
+  const config: StoredProxyConfig = stored ?? {
+    enabled: false,
+    protocol: 'http',
+    address: '127.0.0.1',
+    port: '7897'
+  }
 
   const proxyRules = config.enabled
     ? `${config.protocol}://${config.address}:${config.port}`
@@ -307,26 +307,13 @@ const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
       // 检查登录状态
       checkLoginStatus()
 
-      // 设置定期保存会话（每15分钟），但只设置一次
-      if (!saveSessionTimer.value) {
-        saveSessionTimer.value = setInterval(
-          () => {
-            // 只有在登录状态下才保存会话
-            if (props.provider.isLoggedIn) {
-              saveSession()
-            }
-          },
-          15 * 60 * 1000
-        )
-      }
-
-      // 设置定期检查登录状态（每10秒）
+      // 设置定期检查登录状态（每60秒，页面不可见时跳过）
       if (!loginCheckTimer.value) {
         loginCheckTimer.value = setInterval(() => {
-          if (webviewElement.value && !isLoading.value) {
+          if (webviewElement.value && !isLoading.value && document.visibilityState === 'visible') {
             checkLoginStatus()
           }
-        }, 10 * 1000) // 10秒检查一次
+        }, 60 * 1000)
       }
     }
 
@@ -381,11 +368,12 @@ const checkLoginStatus = async(): Promise<void> => {
   if (!webviewElement.value) return
 
   try {
-    let isLoggedIn = false
+    let status: LoginStatus = 'logged-out'
 
     if (props.provider.id === 'chatgpt') {
-      // chatgpt 有较强的脚本执行检测，频繁执行脚本会导致页面不可用，这里默认设置为已登录
-      isLoggedIn = true
+      // chatgpt 会检测频繁的脚本执行，改用主进程查询分区 Cookie 判断
+      const result = await window.electronAPI.checkSession({ providerId: originalProviderId.value })
+      status = result.hasCookies ? 'logged-in' : 'logged-out'
     } else {
       // 对于总结模式的provider（id格式为summary-{originalId}），使用原始provider的登录检测脚本
       const providerId = props.provider.id.startsWith('summary-')
@@ -393,15 +381,11 @@ const checkLoginStatus = async(): Promise<void> => {
         : props.provider.id
       const loginCheckScript = getLoginCheckScript(providerId)
       const result = await webviewElement.value.executeJavaScript(loginCheckScript)
-      isLoggedIn = Boolean(result)
+      status = result ? 'logged-in' : 'logged-out'
     }
 
-    if (isLoggedIn !== props.provider.isLoggedIn) {
-      emit('login-status-changed', isLoggedIn)
-
-      if (isLoggedIn && window.electronAPI) {
-        await saveSession()
-      }
+    if (status !== props.provider.loginStatus) {
+      emit('login-status-changed', status)
     }
   } catch (error) {
     console.warn(`Failed to check login status for ${props.provider.name}:`, error)
@@ -409,38 +393,19 @@ const checkLoginStatus = async(): Promise<void> => {
 }
 
 /**
- * 保存会话数据
+ * 分区已有数据但尚未验证时标记为待验证
  */
-const saveSession = async(): Promise<void> => {
+const markUnverifiedIfHasData = async(): Promise<void> => {
   if (!window.electronAPI) return
+  if (props.provider.loginStatus === 'logged-in' || props.provider.loginStatus === 'unverified') return
 
   try {
-    await window.electronAPI.saveSession({ providerId: originalProviderId.value })
-    console.log(`Session saved for ${props.provider.name}`)
-  } catch (error) {
-    console.warn(`Failed to save session for ${props.provider.name}:`, error)
-  }
-}
-
-/**
- * 加载会话数据
- */
-const loadSession = async(): Promise<void> => {
-  if (!window.electronAPI || sessionLoaded.value) return
-
-  sessionLoaded.value = true
-
-  try {
-    const response = await window.electronAPI.loadSession({ providerId: originalProviderId.value })
-    if (response.exists && response.sessionData) {
-      console.log(`Session loaded for ${props.provider.name}`)
-      // 会话数据已经在后端恢复，这里只需要检查登录状态
-      setTimeout(() => {
-        checkLoginStatus()
-      }, 2000) // 等待页面加载完成后检查
+    const result = await window.electronAPI.checkSession({ providerId: originalProviderId.value })
+    if (result.hasCookies) {
+      emit('login-status-changed', 'unverified')
     }
   } catch (error) {
-    console.warn(`Failed to load session for ${props.provider.name}:`, error)
+    console.warn(`Failed to check session data for ${props.provider.name}:`, error)
   }
 }
 
@@ -518,11 +483,6 @@ const sendMessage = async(message: string): Promise<void> => {
 const destroy = (): void => {
   console.log(`[WebView] destroy ${props.provider.name} at ${new Date().toISOString()}`)
   // 清除定时器
-  if (saveSessionTimer.value) {
-    clearInterval(saveSessionTimer.value)
-    saveSessionTimer.value = null
-  }
-
   if (loginCheckTimer.value) {
     clearInterval(loginCheckTimer.value)
     loginCheckTimer.value = null
@@ -544,8 +504,8 @@ const create = async(): Promise<void> => {
   console.log(`Manual create WebView for ${props.provider.name}`)
 
   if (!webviewElement.value) {
-    console.log(`Loading session and creating WebView for ${props.provider.name}`)
-    await loadSession()
+    console.log(`Creating WebView for ${props.provider.name}`)
+    await markUnverifiedIfHasData()
 
     // 等待一小段时间确保DOM已经渲染
     await new Promise((resolve) => {
@@ -566,8 +526,6 @@ defineExpose({
   sendMessage,
   destroy,
   checkLoginStatus,
-  saveSession,
-  loadSession,
   create
 })
 
@@ -576,9 +534,8 @@ onMounted(async() => {
   console.log(`WebView mounted for ${props.provider.name}, autoLoad: ${props.autoLoad}`)
 
   if (props.autoLoad) {
-    // 先尝试加载保存的会话
-    await loadSession()
-    // 然后创建WebView
+    // 分区已有数据时先标记待验证，再由页面检测更新真实状态
+    await markUnverifiedIfHasData()
     createWebView()
   }
 })

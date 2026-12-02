@@ -56,8 +56,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setProxy: (data: any) => ipcRenderer.invoke(IPCChannel.WEBVIEW_SET_PROXY, data),
 
   // 会话管理
-  saveSession: (data: any) => ipcRenderer.invoke(IPCChannel.SESSION_SAVE, data),
-  loadSession: (data: any) => ipcRenderer.invoke(IPCChannel.SESSION_LOAD, data),
   clearSession: (data: any) => ipcRenderer.invoke(IPCChannel.SESSION_CLEAR, data),
   checkSession: (data: any) => ipcRenderer.invoke(IPCChannel.SESSION_CHECK, data),
 
@@ -81,9 +79,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 获取预加载脚本路径
   getPreloadPath: (preloadName: string) => ipcRenderer.invoke('get-preload-path', preloadName),
-
-  // 清除指定provider的存储数据（用于解决Gemini登录问题）
-  clearProviderStorage: (providerId: string) => ipcRenderer.invoke('clear-provider-storage', providerId),
 
   // 文件操作
   openFileDialog: (data?: any) => ipcRenderer.invoke('open-file-dialog', data),

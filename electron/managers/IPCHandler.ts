@@ -9,7 +9,7 @@ import {
 import { EventEmitter } from 'events'
 import { join, basename, extname } from 'path'
 import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync
+  existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, renameSync
 } from 'fs'
 import { WindowManager } from './WindowManager'
 import { SessionManager } from './SessionManager'
@@ -24,9 +24,7 @@ import {
   WebViewCreateResponse,
   WebViewExecuteScriptRequest,
   WebViewExecuteScriptResponse,
-  SessionSaveRequest,
-  SessionLoadRequest,
-  SessionLoadResponse,
+  SessionCheckResponse,
   StorageRequest,
   StorageResponse,
   SettingsRequest,
@@ -52,6 +50,16 @@ export interface IPCHandlerConfig {
   requestTimeout?: number
   maxRetries?: number
 }
+
+const STORAGE_VERSION = 1
+
+interface StorageFile {
+  version: number
+  values: Record<string, unknown>
+}
+
+const isRecordValue = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
  * IPC通信处理器类
@@ -146,8 +154,6 @@ export class IPCHandler extends EventEmitter {
     this.handleInvoke(IPCChannel.WEBVIEW_SET_PROXY, this.handleWebViewSetProxy.bind(this))
 
     // 会话管理
-    this.handleInvoke(IPCChannel.SESSION_SAVE, this.handleSessionSave.bind(this))
-    this.handleInvoke(IPCChannel.SESSION_LOAD, this.handleSessionLoad.bind(this))
     this.handleInvoke(IPCChannel.SESSION_CLEAR, this.handleSessionClear.bind(this))
     this.handleInvoke(IPCChannel.SESSION_CHECK, this.handleSessionCheck.bind(this))
 
@@ -237,46 +243,6 @@ export class IPCHandler extends EventEmitter {
           providerId: data.providerId,
           error: error instanceof Error ? error.message : 'Unknown error'
         }
-      }
-    })
-
-    // 清除指定provider的存储数据
-    ipcMain.handle('clear-provider-storage', async(_event, providerId: string) => {
-      try {
-        console.log(`[IPCHandler] Clearing storage for provider: ${providerId}`)
-
-        // 获取provider对应的session
-        let electronSession = this.sessionManager.getElectronSession(providerId)
-
-        if (!electronSession) {
-          // 如果session不存在，尝试从partition创建
-          const { session } = require('electron')
-          electronSession = session.fromPartition(`persist:${providerId}`)
-        }
-
-        if (electronSession) {
-          // 清除所有存储数据
-          await electronSession.clearStorageData({
-            storages: [
-              'cookies',
-              'filesystem',
-              'indexdb',
-              'localstorage',
-              'shadercache',
-              'websql',
-              'serviceworkers',
-              'cachestorage'
-            ]
-          })
-          console.log(`[IPCHandler] Storage cleared successfully for ${providerId}`)
-          return { success: true }
-        }
-        console.warn(`[IPCHandler] No session found for ${providerId}`)
-        return { success: false, error: 'Session not found' }
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error'
-        console.error(`[IPCHandler] Failed to clear storage for ${providerId}:`, errorMessage)
-        return { success: false, error: errorMessage }
       }
     })
   }
@@ -870,25 +836,6 @@ export class IPCHandler extends EventEmitter {
   }
 
   /**
-   * 处理会话保存
-   */
-  private async handleSessionSave(data: SessionSaveRequest): Promise<{ success: boolean }> {
-    const success = await this.sessionManager.saveSession(data.providerId)
-    return { success }
-  }
-
-  /**
-   * 处理会话加载
-   */
-  private async handleSessionLoad(data: SessionLoadRequest): Promise<SessionLoadResponse> {
-    const sessionData = await this.sessionManager.loadSession(data.providerId)
-    return {
-      sessionData: sessionData || undefined,
-      exists: sessionData !== null
-    }
-  }
-
-  /**
    * 处理会话清除
    */
   private async handleSessionClear(data: { providerId: string }): Promise<{ success: boolean }> {
@@ -899,10 +846,12 @@ export class IPCHandler extends EventEmitter {
   /**
    * 处理会话检查
    */
-  private async handleSessionCheck(data: { providerId: string }): Promise<{ exists: boolean; active: boolean }> {
-    const exists = await this.sessionManager.hasSession(data.providerId)
-    const active = await this.sessionManager.isSessionActive(data.providerId)
-    return { exists, active }
+  private async handleSessionCheck(data: { providerId: string }): Promise<SessionCheckResponse> {
+    const cookieCount = await this.sessionManager.getCookieCount(data.providerId)
+    return {
+      hasCookies: cookieCount > 0,
+      cookieCount
+    }
   }
 
   private getStorageDir(): string {
@@ -951,17 +900,62 @@ export class IPCHandler extends EventEmitter {
   }
 
   /**
+   * 读取存储文件
+   * 兼容旧版扁平对象格式；解析失败直接抛出，由调用方返回错误
+   */
+  private readStorageFile(filePath: string): StorageFile {
+    if (!existsSync(filePath)) {
+      return { version: STORAGE_VERSION, values: {} }
+    }
+
+    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf-8'))
+
+    if (isRecordValue(parsed) && isRecordValue(parsed.values)) {
+      return {
+        version: typeof parsed.version === 'number' ? parsed.version : STORAGE_VERSION,
+        values: parsed.values
+      }
+    }
+
+    return {
+      version: STORAGE_VERSION,
+      values: isRecordValue(parsed) ? parsed : {}
+    }
+  }
+
+  /**
+   * 原子写入存储文件，避免进程中断留下半截 JSON
+   */
+  private writeStorageFile(filePath: string, data: StorageFile): void {
+    const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+
+    try {
+      writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8')
+      renameSync(tempPath, filePath)
+    } catch (error) {
+      try {
+        if (existsSync(tempPath)) unlinkSync(tempPath)
+      } catch {
+        // 清理临时文件失败时保留原始错误
+      }
+      throw error
+    }
+  }
+
+  /**
    * 处理存储获取
    */
   private async handleStorageGet(data: StorageRequest): Promise<StorageResponse> {
     try {
       const namespace = data.namespace || 'default'
       const filePath = join(this.getStorageDir(), `${namespace}.json`)
-      if (!existsSync(filePath)) {
-        return { value: null, success: true }
+      const { version, values } = this.readStorageFile(filePath)
+
+      return {
+        value: data.key ? (values[data.key] ?? null) : values,
+        success: true,
+        version
       }
-      const all = JSON.parse(readFileSync(filePath, 'utf-8'))
-      return { value: data.key ? all[data.key] : all, success: true }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
     }
@@ -969,20 +963,24 @@ export class IPCHandler extends EventEmitter {
 
   /**
    * 处理存储设置
+   * 主进程单线程执行同步读写，IPC 调用之间不会交错
    */
   private async handleStorageSet(data: StorageRequest): Promise<StorageResponse> {
     try {
       const namespace = data.namespace || 'default'
       const filePath = join(this.getStorageDir(), `${namespace}.json`)
-      let all: Record<string, any> = {}
-      if (existsSync(filePath)) {
-        all = JSON.parse(readFileSync(filePath, 'utf-8'))
-      }
+      const file = this.readStorageFile(filePath)
+
       if (data.key) {
-        all[data.key] = data.value
+        file.values[data.key] = data.value
+      } else if (isRecordValue(data.value)) {
+        Object.assign(file.values, data.value)
+      } else {
+        throw new Error('storage:set 需要 key 或对象类型的 value')
       }
-      writeFileSync(filePath, JSON.stringify(all, null, 2), 'utf-8')
-      return { success: true }
+
+      this.writeStorageFile(filePath, file)
+      return { success: true, version: file.version }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
     }
@@ -995,16 +993,19 @@ export class IPCHandler extends EventEmitter {
     try {
       const namespace = data.namespace || 'default'
       const filePath = join(this.getStorageDir(), `${namespace}.json`)
+
       if (!existsSync(filePath)) {
         return { success: true }
       }
+
       if (data.key) {
-        const all = JSON.parse(readFileSync(filePath, 'utf-8'))
-        delete all[data.key]
-        writeFileSync(filePath, JSON.stringify(all, null, 2), 'utf-8')
-      } else {
-        unlinkSync(filePath)
+        const file = this.readStorageFile(filePath)
+        delete file.values[data.key]
+        this.writeStorageFile(filePath, file)
+        return { success: true, version: file.version }
       }
+
+      unlinkSync(filePath)
       return { success: true }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }

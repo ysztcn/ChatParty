@@ -24,9 +24,20 @@ interface ElectronAPI {
   getPreloadPath(preloadName: string): Promise<string>
 
   // 会话管理
-  saveSession(data: { providerId: string }): Promise<{ success: boolean }>
-  loadSession(data: { providerId: string }): Promise<{ sessionData?: any; exists: boolean }>
   clearSession(data: { providerId: string }): Promise<{ success: boolean }>
+  checkSession(data: { providerId: string }): Promise<{ hasCookies: boolean; cookieCount: number }>
+
+  // 存储操作
+  getStorage(data: { namespace?: string; key?: string }): Promise<{
+    value?: any; success: boolean; error?: string; version?: number
+  }>
+  setStorage(data: { namespace?: string; key?: string; value?: any }): Promise<{
+    success: boolean; error?: string; version?: number
+  }>
+  deleteStorage(data: { namespace?: string; key?: string }): Promise<{
+    success: boolean; error?: string; version?: number
+  }>
+  clearStorage(data: { namespace?: string }): Promise<{ success: boolean; error?: string }>
 
   // 其他功能
   openExternal(url: string): Promise<void>

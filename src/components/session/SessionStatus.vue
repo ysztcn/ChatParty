@@ -16,7 +16,7 @@
         v-for="provider in providers"
         :key="provider.id"
         class="session-item"
-        :class="{ 'logged-in': sessionStates[provider.id] }"
+        :class="{ 'logged-in': getStatus(provider) === 'logged-in' }"
       >
         <div class="provider-info">
           <img
@@ -29,10 +29,10 @@
 
         <div class="session-actions">
           <el-tag
-            :type="sessionStates[provider.id] ? 'success' : 'info'"
+            :type="getTagType(provider)"
             size="small"
           >
-            {{ sessionStates[provider.id] ? '已登录' : '未登录' }}
+            {{ getStatusText(provider) }}
           </el-tag>
 
           <el-button-group size="small">
@@ -41,14 +41,6 @@
               @click="checkSingleSession(provider.id)"
             >
               检查
-            </el-button>
-
-            <el-button
-              v-if="sessionStates[provider.id]"
-              :loading="savingStates[provider.id]"
-              @click="saveSession(provider.id)"
-            >
-              保存
             </el-button>
 
             <el-button
@@ -77,74 +69,83 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
-import type { AIProvider } from '../../types'
+import type { AIProvider, LoginStatus } from '../../types'
+import { useChatStore } from '../../stores'
 
 interface Props {
   providers: AIProvider[]
 }
 
 const props = defineProps<Props>()
+const chatStore = useChatStore()
 
 const isRefreshing = ref(false)
 const loadingStates = ref<Record<string, boolean>>({})
-const savingStates = ref<Record<string, boolean>>({})
 const clearingStates = ref<Record<string, boolean>>({})
-const sessionStates = ref<Record<string, boolean>>({})
 
-const loggedInCount = computed(() => Object.values(sessionStates.value).filter((state) => state).length)
+const getStatus = (provider: AIProvider): LoginStatus => {
+  if (provider.loginStatus) return provider.loginStatus
+  return provider.isLoggedIn ? 'logged-in' : 'logged-out'
+}
+
+const getStatusText = (provider: AIProvider): string => {
+  const status = getStatus(provider)
+  if (status === 'logged-in') return '已登录'
+  if (status === 'unverified') return '待验证'
+  return '未登录'
+}
+
+const getTagType = (provider: AIProvider): 'success' | 'warning' | 'info' => {
+  const status = getStatus(provider)
+  if (status === 'logged-in') return 'success'
+  if (status === 'unverified') return 'warning'
+  return 'info'
+}
+
+const loggedInCount = computed(
+  () => props.providers.filter((provider) => getStatus(provider) === 'logged-in').length
+)
 const totalCount = computed(() => props.providers.length)
 
-const checkSessionSilent = async(providerId: string): Promise<boolean> => {
-  if (!window.electronAPI) return false
+const getProvider = (providerId: string): AIProvider | undefined =>
+  props.providers.find((provider) => provider.id === providerId)
+
+const checkSessionSilent = async(providerId: string): Promise<LoginStatus> => {
+  if (!window.electronAPI) return 'logged-out'
 
   loadingStates.value[providerId] = true
 
   try {
-    const loadResponse = await window.electronAPI.loadSession({ providerId })
+    const result = await window.electronAPI.checkSession({ providerId })
+    const current = getProvider(providerId)
+    const currentStatus = current ? getStatus(current) : 'logged-out'
 
-    if (loadResponse.exists && loadResponse.sessionData) {
-      sessionStates.value[providerId] = true
-      return true
-    }
-    sessionStates.value[providerId] = false
-    return false
+    // 分区有数据但页面尚未验证；已登录状态不降级
+    const status: LoginStatus = result.hasCookies
+      ? (currentStatus === 'logged-in' ? 'logged-in' : 'unverified')
+      : 'logged-out'
+
+    chatStore.updateProviderLoginStatus(providerId, status)
+    return status
   } catch (error) {
     console.error(`Failed to check session for ${providerId}:`, error)
-    sessionStates.value[providerId] = false
-    return false
+    const current = getProvider(providerId)
+    return current ? getStatus(current) : 'logged-out'
   } finally {
     loadingStates.value[providerId] = false
   }
 }
 
 const checkSingleSession = async(providerId: string): Promise<void> => {
-  const isLoggedIn = await checkSessionSilent(providerId)
+  const status = await checkSessionSilent(providerId)
   const name = getProviderName(providerId)
-  if (isLoggedIn) {
+
+  if (status === 'logged-in') {
     ElMessage.success(`${name} 会话有效`)
+  } else if (status === 'unverified') {
+    ElMessage.info(`${name} 有登录数据，等待页面验证`)
   } else {
     ElMessage.info(`${name} 未登录`)
-  }
-}
-
-const saveSession = async(providerId: string): Promise<void> => {
-  if (!window.electronAPI) return
-
-  savingStates.value[providerId] = true
-
-  try {
-    const response = await window.electronAPI.saveSession({ providerId })
-
-    if (response.success) {
-      ElMessage.success(`${getProviderName(providerId)} 会话已保存`)
-    } else {
-      ElMessage.error(`保存 ${getProviderName(providerId)} 会话失败`)
-    }
-  } catch (error) {
-    console.error(`Failed to save session for ${providerId}:`, error)
-    ElMessage.error(`保存 ${getProviderName(providerId)} 会话失败`)
-  } finally {
-    savingStates.value[providerId] = false
   }
 }
 
@@ -157,7 +158,7 @@ const clearSession = async(providerId: string): Promise<void> => {
     const response = await window.electronAPI.clearSession({ providerId })
 
     if (response.success) {
-      sessionStates.value[providerId] = false
+      chatStore.updateProviderLoginStatus(providerId, 'logged-out')
       ElMessage.success(`${getProviderName(providerId)} 会话已清除`)
     } else {
       ElMessage.error(`清除 ${getProviderName(providerId)} 会话失败`)
@@ -178,33 +179,45 @@ const refreshAllSessions = async(): Promise<void> => {
       props.providers.map((provider) => checkSessionSilent(provider.id))
     )
 
-    const loggedIn = props.providers.filter(
-      (_p, i) => results[i].status === 'fulfilled' && results[i].value
-    )
-    const notLoggedIn = props.providers.filter(
-      (_p, i) => results[i].status === 'fulfilled' && !results[i].value
-    )
-    const failed = props.providers.filter(
-      (_p, i) => results[i].status === 'rejected'
-    )
+    const loggedIn: string[] = []
+    const unverified: string[] = []
+    const notLoggedIn: string[] = []
+    const failed: string[] = []
+
+    props.providers.forEach((provider, index) => {
+      const result = results[index]
+      if (result.status === 'rejected') {
+        failed.push(provider.name)
+        return
+      }
+      if (result.value === 'logged-in') {
+        loggedIn.push(provider.name)
+      } else if (result.value === 'unverified') {
+        unverified.push(provider.name)
+      } else {
+        notLoggedIn.push(provider.name)
+      }
+    })
 
     const lines: string[] = []
     if (loggedIn.length > 0) {
-      const names = loggedIn.map((p) => p.name).join('、')
       lines.push(
-        `<div style="color:var(--el-color-success);margin:4px 0">✅ 已登录 (${loggedIn.length}): ${names}</div>`
+        `<div style="color:var(--el-color-success);margin:4px 0">✅ 已登录 (${loggedIn.length}): ${loggedIn.join('、')}</div>`
+      )
+    }
+    if (unverified.length > 0) {
+      lines.push(
+        `<div style="color:var(--el-color-warning);margin:4px 0">🟡 待验证 (${unverified.length}): ${unverified.join('、')}</div>`
       )
     }
     if (notLoggedIn.length > 0) {
-      const names = notLoggedIn.map((p) => p.name).join('、')
       lines.push(
-        `<div style="color:var(--el-color-info);margin:4px 0">⚪ 未登录 (${notLoggedIn.length}): ${names}</div>`
+        `<div style="color:var(--el-color-info);margin:4px 0">⚪ 未登录 (${notLoggedIn.length}): ${notLoggedIn.join('、')}</div>`
       )
     }
     if (failed.length > 0) {
-      const names = failed.map((p) => p.name).join('、')
       lines.push(
-        `<div style="color:var(--el-color-danger);margin:4px 0">❌ 检测失败 (${failed.length}): ${names}</div>`
+        `<div style="color:var(--el-color-danger);margin:4px 0">❌ 检测失败 (${failed.length}): ${failed.join('、')}</div>`
       )
     }
 
@@ -225,21 +238,20 @@ const refreshAllSessions = async(): Promise<void> => {
 }
 
 const getProviderName = (providerId: string): string => {
-  const provider = props.providers.find((p) => p.id === providerId)
+  const provider = getProvider(providerId)
   return provider?.name || providerId
 }
 
 const initializeStates = (): void => {
   props.providers.forEach((provider) => {
     loadingStates.value[provider.id] = false
-    savingStates.value[provider.id] = false
     clearingStates.value[provider.id] = false
-    sessionStates.value[provider.id] = false
   })
 }
 
-onMounted(() => {
+onMounted(async() => {
   initializeStates()
+  await Promise.allSettled(props.providers.map((provider) => checkSessionSilent(provider.id)))
 })
 </script>
 

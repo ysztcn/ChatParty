@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { AIProvider, Message, Session } from '../types'
+import type { AIProvider, Message, LoginStatus } from '../types'
+import { getConfigValue, setConfigValue } from '../utils/configStorage'
 
 /**
  * 聊天状态管理
@@ -14,13 +15,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://chat.deepseek.com',
       icon: './icons/deepseek.svg',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-deepseek',
       isEnabled: false,
       loadingState: 'idle',
@@ -32,13 +26,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://www.doubao.com',
       icon: './icons/doubao.png',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-doubao',
       isEnabled: false,
       loadingState: 'idle',
@@ -50,13 +37,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://qianwen.com',
       icon: './icons/qwen.png',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-qwen',
       isEnabled: false,
       loadingState: 'idle',
@@ -68,13 +48,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://www.kimi.com/',
       icon: './icons/kimi.png',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-kimi',
       isEnabled: false,
       loadingState: 'idle',
@@ -86,13 +59,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://grok.com/',
       icon: './icons/grok.png',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-grok',
       isEnabled: false,
       loadingState: 'idle',
@@ -104,13 +70,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://copilot.microsoft.com',
       icon: './icons/copilot.svg',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-copilot',
       isEnabled: false,
       loadingState: 'idle',
@@ -122,13 +81,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://chatglm.cn/',
       icon: './icons/glm.svg',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-glm',
       isEnabled: false,
       loadingState: 'idle',
@@ -140,13 +92,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://yuanbao.tencent.com/chat',
       icon: './icons/yuanbao.svg',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-yuanbao',
       isEnabled: false,
       loadingState: 'idle',
@@ -158,13 +103,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://dr.miromind.ai/',
       icon: './icons/miromind.png',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-miromind',
       isEnabled: false,
       loadingState: 'idle',
@@ -176,13 +114,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://gemini.google.com/',
       icon: './icons/gemini.svg',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-gemini',
       isEnabled: false,
       loadingState: 'idle',
@@ -194,13 +125,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://chatgpt.com/',
       icon: './icons/chatgpt.png',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-chatgpt',
       isEnabled: false,
       loadingState: 'idle',
@@ -212,13 +136,6 @@ export const useChatStore = defineStore('chat', () => {
       url: 'https://aistudio.xiaomimimo.com/#/',
       icon: './icons/mimo.ico',
       isLoggedIn: false,
-      sessionData: {
-        cookies: [],
-        localStorage: {},
-        sessionStorage: {},
-        isActive: false,
-        lastActiveTime: new Date()
-      },
       webviewId: 'webview-mimo',
       isEnabled: false,
       loadingState: 'idle',
@@ -234,9 +151,6 @@ export const useChatStore = defineStore('chat', () => {
 
   // 对话历史记录
   const conversations = ref<Record<string, Message[]>>({})
-
-  // 会话数据
-  const sessions = ref<Record<string, Session>>({})
 
   // 消息发送状态
   const sendingStatus = ref<Record<string, 'idle' | 'sending' | 'sent' | 'error'>>({})
@@ -254,9 +168,12 @@ export const useChatStore = defineStore('chat', () => {
   const loadProxyConfigs = (): void => {
     try {
       providers.value.forEach((provider) => {
-        const storedConfig = localStorage.getItem(`proxy-config-${provider.id}`)
+        const storedConfig = getConfigValue<Record<string, unknown> | null>(
+          `proxy-config-${provider.id}`,
+          null
+        )
         if (storedConfig) {
-          console.log(`Loaded proxy config for ${provider.name}:`, JSON.parse(storedConfig))
+          console.log(`Loaded proxy config for ${provider.name}:`, storedConfig)
         }
       })
     } catch (error) {
@@ -269,10 +186,7 @@ export const useChatStore = defineStore('chat', () => {
    */
   const loadSelectedProviders = (): void => {
     try {
-      const stored = localStorage.getItem('selected-providers')
-      if (stored) {
-        selectedProviders.value = JSON.parse(stored)
-      }
+      selectedProviders.value = getConfigValue<string[]>('selected-providers', [])
     } catch (error) {
       console.error('加载选中的提供商失败:', error)
     }
@@ -283,7 +197,7 @@ export const useChatStore = defineStore('chat', () => {
    */
   const saveSelectedProviders = (): void => {
     try {
-      localStorage.setItem('selected-providers', JSON.stringify(selectedProviders.value))
+      setConfigValue('selected-providers', selectedProviders.value)
     } catch (error) {
       console.error('保存选中的提供商失败:', error)
     }
@@ -322,15 +236,6 @@ export const useChatStore = defineStore('chat', () => {
       if (!conversations.value[provider.id]) {
         conversations.value[provider.id] = []
       }
-      if (!sessions.value[provider.id]) {
-        sessions.value[provider.id] = {
-          providerId: provider.id,
-          cookies: [],
-          localStorage: {},
-          sessionStorage: {},
-          isActive: false
-        }
-      }
       sendingStatus.value[provider.id] = 'idle'
     })
     // 加载代理配置
@@ -354,19 +259,11 @@ export const useChatStore = defineStore('chat', () => {
   /**
    * 更新提供商登录状态
    */
-  const updateProviderLoginStatus = (providerId: string, isLoggedIn: boolean): void => {
+  const updateProviderLoginStatus = (providerId: string, status: LoginStatus): void => {
     const provider = providers.value.find((p) => p.id === providerId)
     if (provider) {
-      provider.isLoggedIn = isLoggedIn
-    }
-  }
-
-  /**
-   * 更新会话数据
-   */
-  const updateSession = (providerId: string, sessionData: Partial<Session>): void => {
-    if (sessions.value[providerId]) {
-      sessions.value[providerId] = { ...sessions.value[providerId], ...sessionData }
+      provider.loginStatus = status
+      provider.isLoggedIn = status === 'logged-in'
     }
   }
 
@@ -464,7 +361,6 @@ export const useChatStore = defineStore('chat', () => {
     const provider = providers.value.find((p) => p.id === providerId)
     if (provider) {
       provider.lastActiveTime = new Date()
-      provider.sessionData.lastActiveTime = new Date()
     }
   }
 
@@ -473,7 +369,6 @@ export const useChatStore = defineStore('chat', () => {
     currentMessage,
     selectedProviders,
     conversations,
-    sessions,
     sendingStatus,
     loggedInProviders,
     totalProviders,
@@ -481,7 +376,6 @@ export const useChatStore = defineStore('chat', () => {
     initializeConversations,
     addMessage,
     updateProviderLoginStatus,
-    updateSession,
     setSendingStatus,
     getSendingStatus,
     hasSendingMessages,

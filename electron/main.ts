@@ -126,6 +126,9 @@ async function initializeApp(): Promise<void> {
     sessionManager = new SessionManager()
     ipcHandler = new IPCHandler(windowManager, sessionManager)
 
+    // 清理旧版本的加密快照目录和密钥（快照子系统已移除）
+    await sessionManager.cleanupLegacySessionFiles()
+
     // 创建主窗口
     const mainWindow = await windowManager.createMainWindow()
 
@@ -162,14 +165,6 @@ function setupEventListeners(): void {
   // 会话管理器事件
   sessionManager.on('session-created', ({ providerId }) => {
     console.log(`Session created for provider: ${providerId}`)
-  })
-
-  sessionManager.on('session-saved', ({ providerId }) => {
-    console.log(`Session saved for provider: ${providerId}`)
-  })
-
-  sessionManager.on('session-loaded', ({ providerId }) => {
-    console.log(`Session loaded for provider: ${providerId}`)
   })
 
   // IPC处理器事件

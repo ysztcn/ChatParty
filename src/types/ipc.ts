@@ -29,8 +29,6 @@ export enum IPCChannel {
   WEBVIEW_SET_PROXY = 'webview:set-proxy',
 
   // 会话管理
-  SESSION_SAVE = 'session:save',
-  SESSION_LOAD = 'session:load',
   SESSION_CLEAR = 'session:clear',
   SESSION_CHECK = 'session:check',
 
@@ -161,42 +159,19 @@ export interface WebViewExecuteScriptResponse {
 }
 
 /**
- * 会话保存请求
+ * 会话检查响应
  */
-export interface SessionSaveRequest {
-  providerId: string
-  sessionData: {
-    cookies: any[]
-    localStorage: Record<string, string>
-    sessionStorage: Record<string, string>
-  }
-}
-
-/**
- * 会话加载请求
- */
-export interface SessionLoadRequest {
-  providerId: string
-}
-
-/**
- * 会话加载响应
- */
-export interface SessionLoadResponse {
-  sessionData?: {
-    cookies: any[]
-    localStorage: Record<string, string>
-    sessionStorage: Record<string, string>
-  }
-  exists: boolean
+export interface SessionCheckResponse {
+  hasCookies: boolean
+  cookieCount: number
 }
 
 /**
  * 存储操作请求
  */
 export interface StorageRequest {
-  key: string
-  value?: any
+  key?: string
+  value?: unknown
   namespace?: string
 }
 
@@ -204,9 +179,10 @@ export interface StorageRequest {
  * 存储操作响应
  */
 export interface StorageResponse {
-  value?: any
+  value?: unknown
   success: boolean
   error?: string
+  version?: number
 }
 
 /**
@@ -364,8 +340,6 @@ export interface IPCEventDataMap {
   [IPCChannel.WEBVIEW_EXECUTE_SCRIPT]: WebViewExecuteScriptRequest
   [IPCChannel.WEBVIEW_INSERT_CSS]: { webviewId: string; css: string }
 
-  [IPCChannel.SESSION_SAVE]: SessionSaveRequest
-  [IPCChannel.SESSION_LOAD]: SessionLoadRequest
   [IPCChannel.SESSION_CLEAR]: { providerId: string }
   [IPCChannel.SESSION_CHECK]: { providerId: string }
 
