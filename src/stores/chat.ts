@@ -1,147 +1,28 @@
+import { logger } from '../utils/logger'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { AIProvider, Message, LoginStatus } from '../types'
 import { getConfigValue, setConfigValue } from '../utils/configStorage'
+import { PROVIDERS, isProviderId } from '../providers/registry'
 
 /**
  * 聊天状态管理
  */
 export const useChatStore = defineStore('chat', () => {
   // AI提供商列表
-  const providers = ref<AIProvider[]>([
-    {
-      id: 'deepseek',
-      name: 'DeepSeek',
-      url: 'https://chat.deepseek.com',
-      icon: './icons/deepseek.svg',
+  const providers = ref<AIProvider[]>(
+    PROVIDERS.map((definition) => ({
+      id: definition.id,
+      name: definition.name,
+      url: definition.url,
+      icon: definition.icon,
       isLoggedIn: false,
-      webviewId: 'webview-deepseek',
+      webviewId: definition.webviewId,
       isEnabled: false,
       loadingState: 'idle',
       retryCount: 0
-    },
-    {
-      id: 'doubao',
-      name: '豆包',
-      url: 'https://www.doubao.com',
-      icon: './icons/doubao.png',
-      isLoggedIn: false,
-      webviewId: 'webview-doubao',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'qwen',
-      name: '通义千问',
-      url: 'https://qianwen.com',
-      icon: './icons/qwen.png',
-      isLoggedIn: false,
-      webviewId: 'webview-qwen',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'kimi',
-      name: 'Kimi',
-      url: 'https://www.kimi.com/',
-      icon: './icons/kimi.png',
-      isLoggedIn: false,
-      webviewId: 'webview-kimi',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'grok',
-      name: 'Grok',
-      url: 'https://grok.com/',
-      icon: './icons/grok.png',
-      isLoggedIn: false,
-      webviewId: 'webview-grok',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'copilot',
-      name: 'Copilot',
-      url: 'https://copilot.microsoft.com',
-      icon: './icons/copilot.svg',
-      isLoggedIn: false,
-      webviewId: 'webview-copilot',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'glm',
-      name: 'GLM',
-      url: 'https://chatglm.cn/',
-      icon: './icons/glm.svg',
-      isLoggedIn: false,
-      webviewId: 'webview-glm',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'yuanbao',
-      name: '元宝',
-      url: 'https://yuanbao.tencent.com/chat',
-      icon: './icons/yuanbao.svg',
-      isLoggedIn: false,
-      webviewId: 'webview-yuanbao',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'miromind',
-      name: 'MiroThinker',
-      url: 'https://dr.miromind.ai/',
-      icon: './icons/miromind.png',
-      isLoggedIn: false,
-      webviewId: 'webview-miromind',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'gemini',
-      name: 'Gemini',
-      url: 'https://gemini.google.com/',
-      icon: './icons/gemini.svg',
-      isLoggedIn: false,
-      webviewId: 'webview-gemini',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'chatgpt',
-      name: 'ChatGPT',
-      url: 'https://chatgpt.com/',
-      icon: './icons/chatgpt.png',
-      isLoggedIn: false,
-      webviewId: 'webview-chatgpt',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    },
-    {
-      id: 'mimo',
-      name: 'Mimo',
-      url: 'https://aistudio.xiaomimimo.com/#/',
-      icon: './icons/mimo.ico',
-      isLoggedIn: false,
-      webviewId: 'webview-mimo',
-      isEnabled: false,
-      loadingState: 'idle',
-      retryCount: 0
-    }
-  ])
+    }))
+  )
 
   // 当前输入的消息
   const currentMessage = ref<string>('')
@@ -168,16 +49,13 @@ export const useChatStore = defineStore('chat', () => {
   const loadProxyConfigs = (): void => {
     try {
       providers.value.forEach((provider) => {
-        const storedConfig = getConfigValue<Record<string, unknown> | null>(
+        getConfigValue<Record<string, unknown> | null>(
           `proxy-config-${provider.id}`,
           null
         )
-        if (storedConfig) {
-          console.log(`Loaded proxy config for ${provider.name}:`, storedConfig)
-        }
       })
     } catch (error) {
-      console.error('Failed to load proxy configs:', error)
+      logger.error('Failed to load proxy configs:', error)
     }
   }
 
@@ -186,9 +64,10 @@ export const useChatStore = defineStore('chat', () => {
    */
   const loadSelectedProviders = (): void => {
     try {
-      selectedProviders.value = getConfigValue<string[]>('selected-providers', [])
+      const storedProviders = getConfigValue<string[]>('selected-providers', [])
+      selectedProviders.value = storedProviders.filter((providerId) => isProviderId(providerId))
     } catch (error) {
-      console.error('加载选中的提供商失败:', error)
+      logger.error('加载选中的提供商失败:', error)
     }
   }
 
@@ -199,7 +78,7 @@ export const useChatStore = defineStore('chat', () => {
     try {
       setConfigValue('selected-providers', selectedProviders.value)
     } catch (error) {
-      console.error('保存选中的提供商失败:', error)
+      logger.error('保存选中的提供商失败:', error)
     }
   }
 

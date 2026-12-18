@@ -12,23 +12,25 @@
  * @param providerId AI提供商ID
  * @returns 对应的JavaScript脚本字符串
  */
+
+import type { ProviderId } from '../types'
+import { getProviderScript } from './shared'
+
 export function getNewChatScript(providerId: string): string {
-  const scripts: Record<string, string> = {
+  const scripts: Record<ProviderId, string> = {
     kimi: getKimiNewChatScript(),
     grok: getGrokNewChatScript(),
     deepseek: getDeepSeekNewChatScript(),
     doubao: getDouBaoNewChatScript(),
     qwen: getQwenNewChatScript(),
-    copilot: getCopilotNewChatScript(),
     glm: getGLMNewChatScript(),
     yuanbao: getYuanBaoNewChatScript(),
-    miromind: getMiromindNewChatScript(),
     gemini: getGeminiNewChatScript(),
     chatgpt: getChatGPTNewChatScript(),
     mimo: getMimoNewChatScript()
   }
 
-  return scripts[providerId] || getGenericNewChatScript()
+  return getProviderScript(scripts, providerId) || getGenericNewChatScript()
 }
 
 /**
@@ -317,108 +319,6 @@ function getQwenNewChatScript(): string {
         return true;
       } catch (error) {
         console.error('千问新建对话脚本执行失败:', error);
-        return false;
-      }
-    })()
-  `
-}
-
-/**
- * copilot新建对话脚本
- */
-function getCopilotNewChatScript(): string {
-  return `
-    (function() {
-      try {
-        // 精准选择Copilot的新建对话按钮
-        const newChatButton = document.querySelector('[aria-label="开始新聊天"]');
-        
-        if (newChatButton) {
-          newChatButton.click();
-          console.log('已点击Copilot新建对话按钮');
-          return true;
-        }
-        
-        console.log('未找到可见的新建对话按钮');
-        return false;
-      } catch (error) {
-        console.error('Copilot新建对话失败:', error);
-        return false;
-      }
-    })()
-  `
-}
-
-/**
- * miromind新建对话脚本
- */
-function getMiromindNewChatScript(): string {
-  return `
-    (function() {
-      try {
-        // 检查停止按钮是否存在
-        let buttons = document.querySelectorAll('.items-center.justify-center button');
-        let stopButton = Array.from(buttons).find(btn => btn.textContent.trim() === '取消');
-        
-        if (stopButton) {
-          console.log('发现停止按钮，正在停止当前对话...');
-          stopButton.click();
-          
-          // 等待3秒后点击新建对话按钮
-          setTimeout(() => {
-            try {
-              // 1. 拿到 header 元素
-              const header = document.querySelector('header');
-
-              if (header) {
-                  // 2. 找到 header 下的第三个 div
-                  const divs = header.querySelectorAll('div');
-                  const secondDiv = divs[2];
-                  
-                  if (secondDiv) {
-                      // 3. 在这个 div 中寻找第一个 button
-                      const targetButton = secondDiv.querySelector('button');
-                      
-                      if (targetButton) {
-                          console.log('成功找到按钮:', targetButton);
-                          targetButton.click();
-                          return true;
-                      }
-                  }
-              }
-            } catch (error) {
-              console.error('点击新建对话按钮失败:', error);
-            }
-          }, 3000);
-          
-          return true;
-        } else {
-          // 如果没有停止按钮，直接点击新建对话按钮
-          // 1. 拿到 header 元素
-          const header = document.querySelector('header');
-
-          if (header) {
-              // 2. 找到 header 下的第三个 div
-              const divs = header.querySelectorAll('div');
-              const secondDiv = divs[2];
-              
-              if (secondDiv) {
-                  // 3. 在这个 div 中寻找第一个 button
-                  const targetButton = secondDiv.querySelector('button');
-                  
-                  if (targetButton) {
-                      console.log('成功找到按钮:', targetButton);
-                      targetButton.click();
-                      return true;
-                  }
-              }
-          }
-          
-          console.log('未找到新建对话按钮');
-          return false;
-        }
-      } catch (error) {
-        console.error('miromind新建对话失败:', error);
         return false;
       }
     })()

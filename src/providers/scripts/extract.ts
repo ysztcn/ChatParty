@@ -4,108 +4,24 @@
  * @returns 对应的JavaScript脚本字符串
  */
 
-/**
- * HTML转Markdown的辅助脚本（注入到WebView中执行）
- */
-const htmlToMarkdownHelper = `
-  function htmlToMarkdown(el) {
-    if (!el) return '';
-    function processNode(node) {
-      if (node.nodeType === 3) return node.textContent;
-      if (node.nodeType !== 1) return '';
-      const tag = node.tagName.toLowerCase();
-      const children = Array.from(node.childNodes).map(processNode).join('');
-      switch (tag) {
-        case 'h1': return '# ' + children + '\\n\\n';
-        case 'h2': return '## ' + children + '\\n\\n';
-        case 'h3': return '### ' + children + '\\n\\n';
-        case 'h4': return '#### ' + children + '\\n\\n';
-        case 'h5': return '##### ' + children + '\\n\\n';
-        case 'h6': return '###### ' + children + '\\n\\n';
-        case 'p': return children + '\\n\\n';
-        case 'br': return '\\n';
-        case 'strong': case 'b': return '**' + children + '**';
-        case 'em': case 'i': return '*' + children + '*';
-        case 'code':
-          return (node.parentElement && node.parentElement.tagName.toLowerCase() === 'pre')
-            ? children
-            : '\`' + children + '\`';
-        case 'pre': return '\\n\`\`\`\\n' + children + '\\n\`\`\`\\n\\n';
-        case 'blockquote': return '> ' + children.replace(/\\n/g, '\\n> ') + '\\n\\n';
-        case 'ul': return children;
-        case 'ol': return children;
-        case 'li': {
-          const parent = node.parentElement;
-          const idx = parent ? Array.from(parent.children).indexOf(node) + 1 : 1;
-          const prefix = parent && parent.tagName.toLowerCase() === 'ol' ? idx + '. ' : '- ';
-          return prefix + children.replace(/^\\n+|\\n+$/g, '') + '\\n';
-        }
-        case 'a': return '[' + children + '](' + (node.getAttribute('href') || '') + ')';
-        case 'img': return '![' + (node.getAttribute('alt') || '') + '](' + (node.getAttribute('src') || '') + ')';
-        case 'hr': return '\\n---\\n\\n';
-        case 'table': return children + '\\n';
-        case 'thead': return children;
-        case 'tbody': return children;
-        case 'tr': {
-          const cells = Array.from(node.children).map(processNode).join('|');
-          return '|' + cells + '|\\n';
-        }
-        case 'th': case 'td': return children;
-        case 'span': return children;
-        case 'div': return children + '\\n';
-        case 'svg': return '';
-        default: return children;
-      }
-    }
-    let md = processNode(el);
-    // 清理多余空行
-    md = md.replace(/\\n{3,}/g, '\\n\\n').trim();
-    return md;
-  }
-`
-
-const visibilityHelper = `
-  function __isVisible(el) {
-    if (!el) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
-    return true;
-  }
-  function __isInViewport(el) {
-    const rect = el.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return false;
-    return rect.top < window.innerHeight && rect.bottom > 0;
-  }
-  function __getLastVisibleMessage(messages) {
-    const arr = Array.from(messages);
-    if (arr.length === 0) return null;
-    const visible = arr.filter(el => __isVisible(el));
-    if (visible.length > 0) {
-      const inViewport = visible.filter(el => __isInViewport(el));
-      if (inViewport.length > 0) return inViewport[inViewport.length - 1];
-      return visible[visible.length - 1];
-    }
-    return arr[arr.length - 1];
-  }
-`
+import type { ProviderId } from '../types'
+import { getProviderScript, htmlToMarkdownHelper, visibilityHelper } from './shared'
 
 export function getLastMessageScript(providerId: string): string {
-  const scripts: Record<string, () => string> = {
+  const scripts: Record<ProviderId, () => string> = {
     kimi: () => getKimiLastMessageScript(),
     grok: () => getGrokLastMessageScript(),
     deepseek: () => getDeepSeekLastMessageScript(),
     doubao: () => getDouBaoLastMessageScript(),
     qwen: () => getQwenLastMessageScript(),
-    copilot: () => getCopilotLastMessageScript(),
     glm: () => getGLMLastMessageScript(),
     yuanbao: () => getYuanBaoLastMessageScript(),
-    miromind: () => getMiromindLastMessageScript(),
     gemini: () => getGeminiLastMessageScript(),
     chatgpt: () => getChatGPTLastMessageScript(),
     mimo: () => getMimoLastMessageScript()
   }
 
-  const scriptGenerator = scripts[providerId]
+  const scriptGenerator = getProviderScript(scripts, providerId)
   const defaultScript = scriptGenerator ? scriptGenerator() : ''
   return defaultScript
 }
@@ -253,7 +169,7 @@ function getDouBaoLastMessageScript(): string {
           const lastMessage = __getLastVisibleMessage(messages);
           if (lastMessage) {
             const text = htmlToMarkdown(lastMessage).trim();
-            if (text.length > 10) {
+            if (text.length > 0) {
               console.log('[Doubao] 使用选择器:', sel, '提取到', text.length, '字符');
               return text;
             }
@@ -270,7 +186,7 @@ function getDouBaoLastMessageScript(): string {
     if (lastReceive) {
       const cleaned = stripRecommendQuestions(lastReceive);
       const text = htmlToMarkdown(cleaned).trim();
-      if (text.length > 10) {
+      if (text.length > 0) {
         console.log('[Doubao] receive_message清洗后提取到', text.length, '字符');
         return text;
       }
@@ -281,7 +197,7 @@ function getDouBaoLastMessageScript(): string {
     const lastDiv = __getLastVisibleMessage(allDivs);
     if (lastDiv) {
       const text = htmlToMarkdown(lastDiv).trim();
-      if (text.length > 20) {
+      if (text.length > 0) {
         console.log('[Doubao] 兜底提取到', text.length, '字符');
         return text;
       }
@@ -293,7 +209,7 @@ function getDouBaoLastMessageScript(): string {
     if (lastChat) {
       const cleaned = stripRecommendQuestions(lastChat);
       const text = htmlToMarkdown(cleaned).trim();
-      if (text.length > 50) {
+      if (text.length > 0) {
         console.log('[Doubao] 文本兜底提取到', text.length, '字符');
         return text;
       }
@@ -330,35 +246,16 @@ function getQwenLastMessageScript(): string {
   })()`
 }
 
-function getCopilotLastMessageScript(): string {
-  return `(() => {
-    ${htmlToMarkdownHelper}
-    ${visibilityHelper}
-    const selectors = [
-      '[class*="ac-textBlock"]',
-      '[class*="response-content"]',
-      '[class*="answer-content"]',
-      '.markdown-body',
-      '[class*="chat-message"]',
-      '[class*="markdown"]'
-    ];
-    for (const sel of selectors) {
-      const messages = document.querySelectorAll(sel);
-      if (messages.length === 0) continue;
-      const lastMessage = __getLastVisibleMessage(messages);
-      if (!lastMessage) continue;
-      const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 0) return text;
-    }
-    return '';
-  })()`
-}
-
 function getGLMLastMessageScript(): string {
   return `(() => {
     ${htmlToMarkdownHelper}
     ${visibilityHelper}
     const selectors = [
+      // 新版 chatglm.cn（AgentMore）每条 AI 回复正文在 .markdown-body 内；
+      // 不能先用 [class*="markdown"]，否则会匹配到表格复制按钮/图标等空文本子元素
+      '.assistant-message-item .markdown-body',
+      '.markdown-body',
+      // 旧版页面保留为兜底
       '.answer-content-wrap',
       '[class*="markdown"]'
     ];
@@ -380,26 +277,6 @@ function getYuanBaoLastMessageScript(): string {
     ${visibilityHelper}
     const selectors = [
       '.agent-chat__list__item__content',
-      '[class*="markdown"]'
-    ];
-    for (const sel of selectors) {
-      const messages = document.querySelectorAll(sel);
-      if (messages.length === 0) continue;
-      const lastMessage = __getLastVisibleMessage(messages);
-      if (!lastMessage) continue;
-      const text = htmlToMarkdown(lastMessage).trim();
-      if (text.length > 0) return text;
-    }
-    return '';
-  })()`
-}
-
-function getMiromindLastMessageScript(): string {
-  return `(() => {
-    ${htmlToMarkdownHelper}
-    ${visibilityHelper}
-    const selectors = [
-      '.report-container',
       '[class*="markdown"]'
     ];
     for (const sel of selectors) {

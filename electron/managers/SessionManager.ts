@@ -3,6 +3,7 @@
  * 负责管理 AI 网站的分区会话；Chromium 的 persist: 分区是登录态唯一来源
  */
 
+import { logger } from '../logger'
 import { app, session, Session } from 'electron'
 import { promises as fs } from 'fs'
 import { join } from 'path'
@@ -64,9 +65,7 @@ export class SessionManager extends EventEmitter {
 
     // 如果提供了代理配置，立即设置
     if (proxyRules) {
-      console.log(`[SessionManager] Setting proxy for ${providerId}: ${proxyRules}`)
       await electronSession.setProxy({ proxyRules })
-      console.log(`[SessionManager] Proxy set successfully for ${providerId}`)
     }
 
     this.electronSessions.set(providerId, electronSession)
@@ -83,7 +82,6 @@ export class SessionManager extends EventEmitter {
     const userAgent = this.getUserAgent(providerId)
     if (userAgent) {
       electronSession.setUserAgent(userAgent)
-      console.log(`[SessionManager] Set User-Agent for ${providerId}: ${userAgent}`)
     }
 
     // 针对Gemini的特殊配置
@@ -93,7 +91,14 @@ export class SessionManager extends EventEmitter {
 
     // 针对Grok的配置：修正UA与Client Hints品牌不一致（会被Cloudflare Turnstile判定为自动化环境）
     if (providerId === 'grok') {
-      this.configureGrokSession(electronSession)
+      this.configureCloudflareSession(electronSession, 'grok', [
+        '*://grok.com/*',
+        '*://*.grok.com/*',
+        '*://x.ai/*',
+        '*://*.x.ai/*',
+        '*://challenges.cloudflare.com/*',
+        '*://*.cloudflareclient.net/*'
+      ])
     }
 
     // 设置权限处理
@@ -115,8 +120,6 @@ export class SessionManager extends EventEmitter {
    * 强加Sec-Fetch、改写Cookie属性等异常行为会被Google判定为不安全客户端
    */
   private configureGeminiSession(electronSession: Session): void {
-    console.log('[SessionManager] Configuring Gemini session with security bypasses')
-
     const userAgent = GEMINI_USER_AGENT
 
     electronSession.webRequest.onBeforeSendHeaders(
@@ -153,30 +156,19 @@ export class SessionManager extends EventEmitter {
         callback({ requestHeaders: details.requestHeaders })
       }
     )
-
-    console.log('[SessionManager] Gemini session configured successfully')
   }
 
   /**
-   * 配置Grok会话请求头
+   * 配置受 Cloudflare 保护的会话请求头
    * UA声称Chrome但Client Hints缺少Google Chrome品牌会被Cloudflare判定为自动化环境
    */
-  private configureGrokSession(electronSession: Session): void {
-    const userAgent = this.getUserAgent('grok') || ''
+  private configureCloudflareSession(electronSession: Session, providerId: string, urls: string[]): void {
+    const userAgent = this.getUserAgent(providerId) || ''
     const secChUa = '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"'
     const secChUaFullVersionList = '"Not_A Brand";v="8.0.0.0", "Chromium";v="120.0.6099.291", "Google Chrome";v="120.0.6099.291"'
 
     electronSession.webRequest.onBeforeSendHeaders(
-      {
-        urls: [
-          '*://grok.com/*',
-          '*://*.grok.com/*',
-          '*://x.ai/*',
-          '*://*.x.ai/*',
-          '*://challenges.cloudflare.com/*',
-          '*://*.cloudflareclient.net/*'
-        ]
-      },
+      { urls },
       (details, callback) => {
         // 大小写不敏感地覆盖既有头，避免键名不一致导致重复头
         const setHeader = (name: string, value: string): void => {
@@ -199,8 +191,6 @@ export class SessionManager extends EventEmitter {
         callback({ requestHeaders: details.requestHeaders })
       }
     )
-
-    console.log('[SessionManager] Grok session configured successfully')
   }
 
   /**
@@ -215,8 +205,6 @@ export class SessionManager extends EventEmitter {
       deepseek: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
       doubao: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
       qwen: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
-      // Copilot 受 Cloudflare Turnstile 保护：会话 UA、webview UA 与 Client Hints 品牌三者必须一致。
-      copilot: GROK_USER_AGENT,
       // Gemini使用Windows Chrome UA，更不容易被识别为Electron
       gemini: GEMINI_USER_AGENT
     }
@@ -240,7 +228,7 @@ export class SessionManager extends EventEmitter {
       this.emit('session-cleared', { providerId })
       return true
     } catch (error) {
-      console.error(`Failed to clear session for ${providerId}:`, error)
+      logger.error(`Failed to clear session for ${providerId}:`, error)
       this.emit('session-clear-error', { providerId, error })
       return false
     }
@@ -281,9 +269,8 @@ export class SessionManager extends EventEmitter {
     await Promise.all(targets.map(async(target) => {
       try {
         await fs.rm(target, { recursive: true, force: true })
-        console.log(`[SessionManager] Removed legacy session file: ${target}`)
       } catch (error) {
-        console.warn(`[SessionManager] Failed to remove legacy file ${target}:`, error)
+        logger.warn(`[SessionManager] Failed to remove legacy file ${target}:`, error)
       }
     }))
   }

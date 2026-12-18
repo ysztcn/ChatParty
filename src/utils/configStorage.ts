@@ -3,6 +3,8 @@
  * 主进程 app-storage 的 config.json 是权威存储；首次启动时从 localStorage 一次性迁移
  */
 
+import { logger } from './logger'
+
 interface ConfigStorageResponse {
   success: boolean
   value?: unknown
@@ -69,7 +71,9 @@ export const initializeConfigStorage = async(): Promise<void> => {
     }
 
     const hasStoredConfig = isRecord(configResponse.value)
-    const stored = hasStoredConfig ? { ...configResponse.value } : {}
+    const stored: Record<string, unknown> = hasStoredConfig && isRecord(configResponse.value)
+      ? { ...configResponse.value }
+      : {}
 
     const metaResponse = await window.electronAPI.getStorage({ namespace: META_NAMESPACE })
     const meta = metaResponse.success && isRecord(metaResponse.value)
@@ -101,7 +105,7 @@ export const initializeConfigStorage = async(): Promise<void> => {
     cache = stored
     useAppStorage = true
   } catch (error) {
-    console.error('初始化配置存储失败，回退到 localStorage:', error)
+    logger.error('初始化配置存储失败，回退到 localStorage:', error)
     collectLegacyValues(cache)
     useAppStorage = false
   } finally {
@@ -143,12 +147,12 @@ const flushConfig = (): void => {
   window.electronAPI.setStorage({ namespace: CONFIG_NAMESPACE, value: payload })
     .then((response: ConfigStorageResponse) => {
       if (!response.success) {
-        console.error('保存配置失败:', response.error)
+        logger.error('保存配置失败:', response.error)
         restorePending()
       }
     })
     .catch((error: unknown) => {
-      console.error('保存配置失败:', error)
+      logger.error('保存配置失败:', error)
       restorePending()
     })
 }
@@ -174,7 +178,7 @@ export const setConfigValue = (key: string, value: unknown): void => {
     try {
       localStorage.setItem(key, JSON.stringify(value))
     } catch (error) {
-      console.error(`保存配置 ${key} 失败:`, error)
+      logger.error(`保存配置 ${key} 失败:`, error)
     }
     return
   }

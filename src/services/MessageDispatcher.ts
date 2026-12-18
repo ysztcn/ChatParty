@@ -3,50 +3,11 @@
  * 负责统一输入消息的分发和状态管理
  */
 
+import { logger } from '../utils/logger'
 import type { AIProvider, Message } from '../types'
-import { getNewChatScript } from '../utils/NewChatScripts'
+import { getNewChatScript } from '../providers/scripts/newChat'
 import { useAgentStore } from '../stores/agent'
-
-/**
- * 浏览器兼容的事件发射器
- */
-class BrowserEventEmitter {
-  private listeners: Map<string, Function[]> = new Map()
-
-  on(event: string, listener: Function): void {
-    if (!this.listeners.has(event)) {
-      this.listeners.set(event, [])
-    }
-    this.listeners.get(event)!.push(listener)
-  }
-
-  off(event: string, listener: Function): void {
-    const eventListeners = this.listeners.get(event)
-    if (eventListeners) {
-      const index = eventListeners.indexOf(listener)
-      if (index > -1) {
-        eventListeners.splice(index, 1)
-      }
-    }
-  }
-
-  emit(event: string, ...args: any[]): void {
-    const eventListeners = this.listeners.get(event)
-    if (eventListeners) {
-      eventListeners.forEach((listener) => {
-        try {
-          listener(...args)
-        } catch (error) {
-          console.error(`Error in event listener for ${event}:`, error)
-        }
-      })
-    }
-  }
-
-  removeAllListeners(): void {
-    this.listeners.clear()
-  }
-}
+import { webViewClient } from './webview/WebViewClient'
 
 /**
  * 消息发送状态
@@ -74,10 +35,84 @@ export interface MessageDispatcherConfig {
   enableLogging: boolean
 }
 
+export interface MessageStatusChangedEvent {
+  providerId: string
+  status: MessageSendStatus
+  messageId: string
+  error?: unknown
+}
+
+export interface MessageQueuedEvent {
+  messageId: string
+  providers: string[]
+}
+
+export interface MessageSentEvent {
+  messageId: string
+  results: MessageSendResult[]
+}
+
+export interface MessageCancelledEvent {
+  messageId: string
+}
+
+export interface MessageDispatcherEventMap {
+  'message-queued': MessageQueuedEvent
+  'message-sent': MessageSentEvent
+  'message-cancelled': MessageCancelledEvent
+  'status-changed': MessageStatusChangedEvent
+}
+
+type EventListener<T> = (payload: T) => void
+type UntypedListener = (payload: unknown) => void
+
+/**
+ * 浏览器兼容的事件发射器
+ */
+class BrowserEventEmitter<Events extends object> {
+  private listeners: Map<keyof Events, UntypedListener[]> = new Map()
+
+  on<K extends keyof Events>(event: K, listener: EventListener<Events[K]>): void {
+    let eventListeners = this.listeners.get(event)
+    if (!eventListeners) {
+      eventListeners = []
+      this.listeners.set(event, eventListeners)
+    }
+    eventListeners.push(listener as UntypedListener)
+  }
+
+  off<K extends keyof Events>(event: K, listener: EventListener<Events[K]>): void {
+    const eventListeners = this.listeners.get(event)
+    if (eventListeners) {
+      const index = eventListeners.indexOf(listener as UntypedListener)
+      if (index > -1) {
+        eventListeners.splice(index, 1)
+      }
+    }
+  }
+
+  emit<K extends keyof Events>(event: K, payload: Events[K]): void {
+    const eventListeners = this.listeners.get(event)
+    if (eventListeners) {
+      eventListeners.slice().forEach((listener) => {
+        try {
+          listener(payload)
+        } catch (error) {
+          logger.error(`Error in event listener for ${String(event)}:`, error)
+        }
+      })
+    }
+  }
+
+  removeAllListeners(): void {
+    this.listeners.clear()
+  }
+}
+
 /**
  * 消息分发器类
  */
-export class MessageDispatcher extends BrowserEventEmitter {
+export class MessageDispatcher extends BrowserEventEmitter<MessageDispatcherEventMap> {
   private config: MessageDispatcherConfig
 
   private sendingStatus: Map<string, MessageSendStatus> = new Map()
@@ -215,7 +250,7 @@ export class MessageDispatcher extends BrowserEventEmitter {
             providerId: provider.id,
             success: false,
             messageId: finalMessageId,
-            error: result.reason?.message || 'Unknown error',
+            error: result.reason instanceof Error ? result.reason.message : 'Unknown error',
             timestamp: new Date()
           })
         }
@@ -242,69 +277,14 @@ export class MessageDispatcher extends BrowserEventEmitter {
     const providerId = provider.id
     const messageId = this.generateMessageId()
 
-    try {
-      // 设置发送状态
-      this.setSendingStatus(providerId, 'sending')
-      this.emit('status-changed', { providerId, status: 'sending', messageId })
+    this.log(`Sending script to provider ${providerId}`, { messageId, webviewId: provider.webviewId })
 
-      this.log(`Sending script to provider ${providerId}`, { messageId, webviewId: provider.webviewId })
-
-      // 通过IPC发送脚本到WebView
-      if (window.electronAPI) {
-        await Promise.race([
-          window.electronAPI.executeScriptInWebView(provider.webviewId, script),
-          this.createTimeoutPromise(this.config.timeout)
-        ])
-
-        // 设置成功状态
-        this.setSendingStatus(providerId, 'sent')
-        this.emit('status-changed', { providerId, status: 'sent', messageId })
-
-        const result: MessageSendResult = {
-          providerId,
-          success: true,
-          messageId,
-          timestamp: new Date()
-        }
-
-        this.log(`Script sent successfully to provider ${providerId}`, result)
-        return result
-      }
-      throw new Error('Electron API not available')
-    } catch (error) {
-      this.log(`Failed to send script to provider ${providerId}`, { messageId, error })
-
-      // 设置错误状态
-      this.setSendingStatus(providerId, 'error')
-      this.emit('status-changed', {
-        providerId,
-        status: 'error',
-        messageId,
-        error
+    return this.deliverToProvider(provider, messageId, 'script', async() => {
+      await webViewClient.executeScript(provider.webviewId, script, {
+        timeoutMs: this.config.timeout,
+        timeoutMessage: '发送脚本执行超时'
       })
-
-      // 检查是否需要重试
-      const currentRetryCount = this.retryCount.get(`${messageId}-${providerId}`) || 0
-      if (currentRetryCount < this.config.retryAttempts) {
-        this.retryCount.set(`${messageId}-${providerId}`, currentRetryCount + 1)
-
-        this.log(`Retrying script send to provider ${providerId} (attempt ${currentRetryCount + 1})`)
-
-        // 延迟后重试
-        await this.delay(this.config.retryDelay * (currentRetryCount + 1))
-        return this.sendScriptToProvider(provider, script)
-      }
-
-      const result: MessageSendResult = {
-        providerId,
-        success: false,
-        messageId,
-        error: error instanceof Error ? error.message : 'Unknown error',
-        timestamp: new Date()
-      }
-
-      return result
-    }
+    })
   }
 
   /**
@@ -313,47 +293,54 @@ export class MessageDispatcher extends BrowserEventEmitter {
   private async sendToProvider(provider: AIProvider, message: Message): Promise<MessageSendResult> {
     const providerId = provider.id
     const messageId = message.id
+    const transformedContent = this.transformMessage(message.content, providerId)
+
+    this.log(`Sending message to provider ${providerId}`, { messageId, webviewId: provider.webviewId })
+
+    return this.deliverToProvider(provider, messageId, 'message', async() => {
+      const sendResult = await webViewClient.sendMessage(
+        provider.webviewId,
+        transformedContent,
+        this.config.timeout
+      )
+      if (!sendResult) {
+        throw new Error('发送脚本执行失败：未找到输入框或发送按钮')
+      }
+    })
+  }
+
+  /**
+   * 统一处理发送状态、错误事件与重试
+   */
+  private async deliverToProvider(
+    provider: AIProvider,
+    messageId: string,
+    action: 'message' | 'script',
+    deliver: () => Promise<void>
+  ): Promise<MessageSendResult> {
+    const providerId = provider.id
 
     try {
-      // 设置发送状态
       this.setSendingStatus(providerId, 'sending')
       this.emit('status-changed', { providerId, status: 'sending', messageId })
 
-      // 应用Agent/Skill消息转换
-      const transformedContent = this.transformMessage(message.content, providerId)
+      await deliver()
 
-      this.log(`Sending message to provider ${providerId}`, { messageId, webviewId: provider.webviewId })
+      this.setSendingStatus(providerId, 'sent')
+      this.emit('status-changed', { providerId, status: 'sent', messageId })
 
-      // 通过IPC发送消息到WebView
-      if (window.electronAPI) {
-        const sendResult = await Promise.race([
-          window.electronAPI.sendMessageToWebView(provider.webviewId, transformedContent),
-          this.createTimeoutPromise(this.config.timeout)
-        ])
-
-        if (sendResult !== true) {
-          throw new Error('发送脚本执行失败：未找到输入框或发送按钮')
-        }
-
-        // 设置成功状态
-        this.setSendingStatus(providerId, 'sent')
-        this.emit('status-changed', { providerId, status: 'sent', messageId })
-
-        const result: MessageSendResult = {
-          providerId,
-          success: true,
-          messageId,
-          timestamp: new Date()
-        }
-
-        this.log(`Message sent successfully to provider ${providerId}`, result)
-        return result
+      const result: MessageSendResult = {
+        providerId,
+        success: true,
+        messageId,
+        timestamp: new Date()
       }
-      throw new Error('Electron API not available')
-    } catch (error) {
-      this.log(`Failed to send message to provider ${providerId}`, { messageId, error })
 
-      // 设置错误状态
+      this.log(`${action === 'script' ? 'Script' : 'Message'} sent successfully to provider ${providerId}`, result)
+      return result
+    } catch (error) {
+      this.log(`Failed to send ${action} to provider ${providerId}`, { messageId, error })
+
       this.setSendingStatus(providerId, 'error')
       this.emit('status-changed', {
         providerId,
@@ -362,27 +349,21 @@ export class MessageDispatcher extends BrowserEventEmitter {
         error
       })
 
-      // 检查是否需要重试
       const currentRetryCount = this.retryCount.get(`${messageId}-${providerId}`) || 0
       if (currentRetryCount < this.config.retryAttempts) {
         this.retryCount.set(`${messageId}-${providerId}`, currentRetryCount + 1)
-
-        this.log(`Retrying message send to provider ${providerId} (attempt ${currentRetryCount + 1})`)
-
-        // 延迟后重试
+        this.log(`Retrying ${action} send to provider ${providerId} (attempt ${currentRetryCount + 1})`)
         await this.delay(this.config.retryDelay * (currentRetryCount + 1))
-        return this.sendToProvider(provider, message)
+        return this.deliverToProvider(provider, messageId, action, deliver)
       }
 
-      const result: MessageSendResult = {
+      return {
         providerId,
         success: false,
         messageId,
         error: error instanceof Error ? error.message : 'Unknown error',
         timestamp: new Date()
       }
-
-      return result
     }
   }
 
@@ -454,17 +435,6 @@ export class MessageDispatcher extends BrowserEventEmitter {
   }
 
   /**
-   * 创建超时Promise
-   */
-  private createTimeoutPromise(timeout: number): Promise<never> {
-    return new Promise((_resolve, reject) => {
-      setTimeout(() => {
-        reject(new Error(`Message send timeout after ${timeout}ms`))
-      }, timeout)
-    })
-  }
-
-  /**
    * 延迟函数
    */
   private delay(ms: number): Promise<void> {
@@ -477,7 +447,7 @@ export class MessageDispatcher extends BrowserEventEmitter {
    * 生成消息ID
    */
   private generateMessageId(): string {
-    return `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
+    return `msg_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`
   }
 
   /**
@@ -494,7 +464,7 @@ export class MessageDispatcher extends BrowserEventEmitter {
         })
         return transformed
       }
-    } catch (error) {
+    } catch {
       // Store可能未初始化，跳过转换
       this.log('Agent store not available, skipping transform')
     }
@@ -504,9 +474,9 @@ export class MessageDispatcher extends BrowserEventEmitter {
   /**
    * 日志记录
    */
-  private log(message: string, data?: any): void {
+  private log(message: string, data?: unknown): void {
     if (this.config.enableLogging) {
-      console.log(`[MessageDispatcher] ${message}`, data || '')
+      logger.debug(`[MessageDispatcher] ${message}`, data ?? '')
     }
   }
 

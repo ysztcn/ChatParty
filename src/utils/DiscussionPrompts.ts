@@ -2,6 +2,8 @@
  * 多模型对话讨论提示词模板
  */
 
+import { renderPromptTemplate } from './promptTemplate'
+
 /**
  * 顺序讨论模板 - 每个模型基于前面模型的回答继续讨论
  */
@@ -76,7 +78,7 @@ export function generateDiscussionPrompt(
 ): string {
   // 第一个发言者直接回答问题
   if (previousUtterances.length === 0) {
-    return FIRST_SPEAKER_TEMPLATE.replace('{originalQuery}', originalQuery)
+    return renderPromptTemplate(FIRST_SPEAKER_TEMPLATE, { originalQuery })
   }
 
   // 后续发言者基于之前的讨论
@@ -90,7 +92,5 @@ export function generateDiscussionPrompt(
     .map((u, _i) => `**${u.providerName}**: ${u.content}`)
     .join('\n\n---\n\n')
 
-  return template
-    .replace('{originalQuery}', originalQuery)
-    .replace('{previousDiscussion}', previousDiscussion)
+  return renderPromptTemplate(template, { originalQuery, previousDiscussion })
 }

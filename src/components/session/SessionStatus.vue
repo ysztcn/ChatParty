@@ -67,6 +67,7 @@
 </template>
 
 <script setup lang="ts">
+import { logger } from '../../utils/logger'
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
 import type { AIProvider, LoginStatus } from '../../types'
@@ -128,7 +129,7 @@ const checkSessionSilent = async(providerId: string): Promise<LoginStatus> => {
     chatStore.updateProviderLoginStatus(providerId, status)
     return status
   } catch (error) {
-    console.error(`Failed to check session for ${providerId}:`, error)
+    logger.error(`Failed to check session for ${providerId}:`, error)
     const current = getProvider(providerId)
     return current ? getStatus(current) : 'logged-out'
   } finally {
@@ -164,7 +165,7 @@ const clearSession = async(providerId: string): Promise<void> => {
       ElMessage.error(`清除 ${getProviderName(providerId)} 会话失败`)
     }
   } catch (error) {
-    console.error(`Failed to clear session for ${providerId}:`, error)
+    logger.error(`Failed to clear session for ${providerId}:`, error)
     ElMessage.error(`清除 ${getProviderName(providerId)} 会话失败`)
   } finally {
     clearingStates.value[providerId] = false
@@ -230,7 +231,7 @@ const refreshAllSessions = async(): Promise<void> => {
       position: 'top-right'
     })
   } catch (error) {
-    console.error('Failed to refresh all sessions:', error)
+    logger.error('Failed to refresh all sessions:', error)
     ElMessage.error('刷新会话状态失败')
   } finally {
     isRefreshing.value = false

@@ -10,12 +10,29 @@
  * 6. 依此类推，直到所有模型发言完毕或达到最大轮次
  */
 
+import { logger } from '../utils/logger'
 import type { AIProvider } from '../types'
 import type { DiscussionUtterance, DiscussionMode } from '../types/discussion'
-import { getLastMessageScript } from '../utils/GetLLMLastMessage'
+import { webViewClient } from './webview/WebViewClient'
+import { waitForNewResponse } from './webview/ResponseWaiter'
 import { generateDiscussionPrompt } from '../utils/DiscussionPrompts'
 import { useDiscussionStore } from '../stores/discussion'
 import { ElMessage } from 'element-plus'
+
+interface SendResult {
+  success: boolean
+  error?: string
+}
+
+interface ResponseResult {
+  content: string
+  success: boolean
+  error?: string
+}
+
+const SEND_TIMEOUT_MS = 30000
+const EXTRACT_TIMEOUT_MS = 15000
+const NEW_CHAT_SETTLE_TIMEOUT_MS = 6000
 
 export class DiscussionService {
   private static instance: DiscussionService
@@ -65,6 +82,8 @@ export class DiscussionService {
     try {
       // 收集所有历史发言，用于拼接上下文
       const allUtterances: { providerName: string; content: string }[] = []
+      // 每个参与者只在新讨论开始前新建一次对话
+      const preparedProviders = new Set<string>()
 
       for (let round = 1; round <= maxRounds; round++) {
         if (this.abortFlag) {
@@ -84,14 +103,29 @@ export class DiscussionService {
 
           const provider = participantProviders[speakerIndex]
           discussionStore.session!.currentSpeakerIndex = speakerIndex
+
+          // 首次发言前尝试新建对话，避免沿用历史上下文和旧回答
+          if (round === 1 && !preparedProviders.has(provider.id)) {
+            preparedProviders.add(provider.id)
+            discussionStore.setProgress(`第 ${round} 轮 - 正在为 ${provider.name} 新建对话...`)
+            await this.prepareNewChat(provider)
+            if (this.abortFlag) {
+              discussionStore.setSessionStatus('paused', '用户中止了讨论')
+              return false
+            }
+          }
+
           discussionStore.setProgress(`第 ${round} 轮 - 等待 ${provider.name} 发言...`)
 
           // 生成讨论提示词
           const prompt = generateDiscussionPrompt(originalQuery, allUtterances, mode)
 
+          // 记录发送前的最后一条回答，用于区分旧回答和新回答
+          const baseline = await this.extractResponse(provider)
+
           // 发送消息到当前模型
-          const sendSuccess = await this.sendToProvider(provider, prompt)
-          if (!sendSuccess) {
+          const sendResult = await this.sendToProvider(provider, prompt)
+          if (!sendResult.success) {
             const utterance: DiscussionUtterance = {
               providerId: provider.id,
               providerName: provider.name,
@@ -99,7 +133,7 @@ export class DiscussionService {
               order: allUtterances.length + 1,
               timestamp: new Date(),
               success: false,
-              error: '消息发送失败'
+              error: sendResult.error || '消息发送失败'
             }
             discussionStore.addUtterance(utterance)
             continue
@@ -107,25 +141,40 @@ export class DiscussionService {
 
           // 等待模型回答完成并提取内容
           discussionStore.setProgress(`第 ${round} 轮 - ${provider.name} 正在思考...`)
-          const responseContent = await this.waitForResponse(provider)
+          const response = await this.waitForResponse(provider, baseline, prompt)
+          if (this.abortFlag) {
+            discussionStore.setSessionStatus('paused', '用户中止了讨论')
+            return false
+          }
+
+          if (!response.success) {
+            const utterance: DiscussionUtterance = {
+              providerId: provider.id,
+              providerName: provider.name,
+              content: response.content,
+              order: allUtterances.length + 1,
+              timestamp: new Date(),
+              success: false,
+              error: response.error || '回答获取失败'
+            }
+            discussionStore.addUtterance(utterance)
+            continue
+          }
 
           // 记录发言
           const utterance: DiscussionUtterance = {
             providerId: provider.id,
             providerName: provider.name,
-            content: responseContent,
+            content: response.content,
             order: allUtterances.length + 1,
             timestamp: new Date(),
-            success: !!responseContent && !responseContent.startsWith('[')
+            success: true
           }
           discussionStore.addUtterance(utterance)
-
-          if (responseContent && !responseContent.startsWith('[')) {
-            allUtterances.push({
-              providerName: provider.name,
-              content: responseContent
-            })
-          }
+          allUtterances.push({
+            providerName: provider.name,
+            content: response.content
+          })
 
           // 轮次间延迟
           if (discussionStore.config.autoContinue) {
@@ -163,76 +212,81 @@ export class DiscussionService {
   }
 
   /**
-   * 发送消息到指定模型
+   * 尝试为指定模型新建对话，失败时继续使用当前会话
    */
-  private async sendToProvider(provider: AIProvider, message: string): Promise<boolean> {
-    try {
-      if (!window.electronAPI) return false
+  private async prepareNewChat(provider: AIProvider): Promise<void> {
+    if (!window.electronAPI) return
 
-      await window.electronAPI.sendMessageToWebView(provider.webviewId, message)
-      console.log(`[Discussion] 消息已发送到 ${provider.name} (webviewId: ${provider.webviewId})`)
-      return true
+    try {
+      const beforeContent = await this.extractResponse(provider)
+      const created = await webViewClient.openNewChat(provider, EXTRACT_TIMEOUT_MS)
+      if (!created) {
+        logger.warn(`[Discussion] ${provider.name} 新建对话脚本未生效，继续使用当前会话`)
+        return
+      }
+
+      // 等待页面完成切换，避免消息发送到旧会话或页面刷新中被丢弃
+      const settleStart = Date.now()
+      while (!this.abortFlag && Date.now() - settleStart < NEW_CHAT_SETTLE_TIMEOUT_MS) {
+        await this.delay(800)
+        const pageReady = await webViewClient.isPageReady(provider.webviewId)
+        if (!pageReady) continue
+        const currentContent = await this.extractResponse(provider)
+        if (!beforeContent) {
+          if (Date.now() - settleStart >= 1600) {
+            await this.delay(500)
+            break
+          }
+          continue
+        }
+        if (currentContent !== beforeContent) {
+          await this.delay(800)
+          break
+        }
+      }
     } catch (error) {
-      console.error(`[Discussion] 发送消息到 ${provider.name} 失败:`, error)
-      return false
+      logger.warn(`[Discussion] 为 ${provider.name} 新建对话失败，继续使用当前会话:`, error)
     }
   }
 
   /**
-   * 等待模型回答完成并提取内容
-   *
-   * 策略：
-   * 1. 等待模型开始生成回答（初始延迟）
-   * 2. 轮询提取回答内容
-   * 3. 内容连续多次无变化时判定回答完成，返回内容
+   * 发送消息到指定模型
    */
-  private async waitForResponse(provider: AIProvider): Promise<string> {
-    const timeout = 120000 // 120秒总超时
-    const startTime = Date.now()
-    const pollInterval = 3000 // 每3秒提取一次
-    const initialDelay = 5000 // 等待模型开始生成回答
+  private async sendToProvider(provider: AIProvider, message: string): Promise<SendResult> {
+    if (!window.electronAPI) {
+      return { success: false, error: 'Electron API 不可用' }
+    }
 
-    // 阶段1：等待AI开始回答（给WebView处理时间）
-    console.log(`[Discussion] 等待 ${provider.name} 开始回答...`)
-    await this.delay(initialDelay)
-
-    // 阶段2：轮询提取回答内容，检测内容稳定后返回
-    console.log(`[Discussion] 开始轮询从 ${provider.name} 提取回答内容...`)
-    let lastContent = ''
-    let stableCount = 0
-
-    while (Date.now() - startTime < timeout) {
-      if (this.abortFlag) return ''
-
-      const content = await this.extractResponse(provider)
-
-      if (content) {
-        if (content === lastContent) {
-          stableCount += 1
-          if (stableCount >= 2) {
-            console.log(`[Discussion] ${provider.name} 回答已稳定 (${content.length} 字)`)
-            return content
-          }
-        } else {
-          stableCount = 0
-          lastContent = content
-        }
+    try {
+      const sent = await webViewClient.sendMessage(provider.webviewId, message, SEND_TIMEOUT_MS)
+      if (!sent) {
+        logger.warn(`[Discussion] 发送消息到 ${provider.name} 失败：未找到输入框或发送按钮`)
+        return { success: false, error: '未找到输入框或发送按钮' }
       }
-
-      await this.delay(pollInterval)
+      return { success: true }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error)
+      logger.error(`[Discussion] 发送消息到 ${provider.name} 失败:`, errorMessage)
+      return { success: false, error: errorMessage || '消息发送失败' }
     }
+  }
 
-    if (!this.abortFlag) {
-      console.warn(`[Discussion] ${provider.name} 回答等待超时`)
-    }
-
-    if (lastContent) {
-      console.log(`[Discussion] 超时后返回 ${provider.name} 的部分内容 (${lastContent.length} 字)`)
-      return lastContent
-    }
-
-    console.warn(`[Discussion] 从 ${provider.name} 提取回答失败`)
-    return '[内容提取失败，请查看该模型的对话窗口]'
+  /**
+   * 等待指定模型生成新回答并提取内容
+   */
+  private async waitForResponse(
+    provider: AIProvider,
+    baseline: string,
+    sentPrompt: string
+  ): Promise<ResponseResult> {
+    return waitForNewResponse({
+      providerName: provider.name,
+      baseline,
+      sentPrompt,
+      extract: () => this.extractResponse(provider),
+      isAborted: () => this.abortFlag,
+      abortMessage: '讨论已中止'
+    })
   }
 
   /**
@@ -242,44 +296,15 @@ export class DiscussionService {
     try {
       if (!window.electronAPI) return ''
 
-      const script = getLastMessageScript(provider.id)
-      if (!script) {
-        console.warn(`[Discussion] ${provider.name} 没有内容提取脚本`)
+      if (!webViewClient.supportsLastMessage(provider.id)) {
+        logger.warn(`[Discussion] ${provider.name} 没有内容提取脚本`)
         return ''
       }
 
-      console.log(`[Discussion] 在 ${provider.name} (webviewId: ${provider.webviewId}) 中执行提取脚本`)
-
-      const result = await Promise.race([
-        window.electronAPI.executeScriptInWebView(provider.webviewId, script),
-        new Promise<never>((_resolve, reject) => {
-          setTimeout(() => reject(new Error('提取脚本执行超时')), 15000)
-        })
-      ])
-
-      // 解析结果
-      let content = ''
-      if (typeof result === 'string') {
-        content = result
-      } else if (result && typeof result === 'object') {
-        content = result.result || result.content || result.data || ''
-        if (typeof content !== 'string') {
-          content = String(content)
-        }
-      }
-
-      content = content.trim()
-
-      // 验证内容有效性（太短可能是提取到了错误的内容）
-      if (content.length < 10) {
-        console.log(`[Discussion] ${provider.name} 提取内容太短 (${content.length} 字): "${content.substring(0, 50)}"`)
-        return ''
-      }
-
-      return content
+      return await webViewClient.getLastMessage(provider, EXTRACT_TIMEOUT_MS)
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error)
-      console.error(`[Discussion] 提取 ${provider.name} 回答失败:`, errMsg)
+      logger.error(`[Discussion] 提取 ${provider.name} 回答失败:`, errMsg)
       return ''
     }
   }

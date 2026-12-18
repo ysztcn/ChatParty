@@ -12,23 +12,25 @@
  * @param providerId AI提供商ID
  * @returns 对应的JavaScript脚本字符串
  */
+
+import type { ProviderId } from '../types'
+import { getProviderScript } from './shared'
+
 export function getStatusMonitorScript(providerId: string): string {
-  const scripts: Record<string, (id: string) => string> = {
+  const scripts: Record<ProviderId, (id: string) => string> = {
     doubao: getDouBaoStatusMonitorScript,
     kimi: getKimiStatusMonitorScript,
     grok: getGrokStatusMonitorScript,
     deepseek: getDeepSeekStatusMonitorScript,
     qwen: getQwenStatusMonitorScript,
-    copilot: getCopilotStatusMonitorScript,
     glm: getGLMStatusMonitorScript,
     yuanbao: getYuanBaoStatusMonitorScript,
-    miromind: getMiromindStatusMonitorScript,
     gemini: getGeminiStatusMonitorScript,
     chatgpt: getChatGPTStatusMonitorScript,
     mimo: getMimoStatusMonitorScript
   }
 
-  const scriptGenerator = scripts[providerId]
+  const scriptGenerator = getProviderScript(scripts, providerId)
   const defaultScript = scriptGenerator ? scriptGenerator(providerId) : getGenericStatusMonitorScript(providerId, '')
   return defaultScript
 }
@@ -217,13 +219,6 @@ function getQwenStatusMonitorScript(providerId: string): string {
 }
 
 /**
- * Copilot状态监控脚本
- */
-function getCopilotStatusMonitorScript(providerId: string): string {
-  return getGenericStatusMonitorScript(providerId, '[data-content="conversation"]')
-}
-
-/**
  * GLM状态监控脚本
  */
 function getGLMStatusMonitorScript(providerId: string): string {
@@ -235,58 +230,6 @@ function getGLMStatusMonitorScript(providerId: string): string {
  */
 function getYuanBaoStatusMonitorScript(providerId: string): string {
   return getGenericStatusMonitorScript(providerId, '[class="agent-chat__list__content-wrapper"]')
-}
-
-/**
- * miromind状态监控脚本
- */
-function getMiromindStatusMonitorScript(providerId: string): string {
-  return `
-    (function() {
-      let lastStatus = '';
-      let completionTimeout = null;
-
-      function postStatus(status, details = {}) {
-        if (status === lastStatus) return;
-        lastStatus = status;
-        if (window.__WEBVIEW_API__ && window.__WEBVIEW_API__.sendToHost) {
-          window.__WEBVIEW_API__.sendToHost('webview-ai-status-change', {
-            providerId: '${providerId}',
-            status: status,
-            details: details
-          });
-        } else {
-          console.error('[${providerId} Monitor] Preload API not available.');
-        }
-        console.log('[${providerId} Monitor] Status changed:' + status);
-      }
-
-      function checkForAIResponse() {
-        let buttons = document.querySelectorAll('.items-center.justify-center button');
-        let buttonElement = Array.from(buttons).find(btn => btn.textContent.trim() === '取消');
-        
-        if (buttonElement) {
-          postStatus('ai_responding');
-          if (completionTimeout) {
-            clearTimeout(completionTimeout);
-          }
-          completionTimeout = setTimeout(() => {
-            postStatus('ai_completed');
-          }, 3000);
-        } else {
-          if (completionTimeout) {
-            clearTimeout(completionTimeout);
-            completionTimeout = null;
-          }
-          postStatus('waiting_input');
-        }
-      }
-
-      setInterval(checkForAIResponse, 3000);
-      console.log('[miromind Monitor] Initialized.');
-      postStatus('waiting_input');
-    })();
-  `
 }
 
 /**

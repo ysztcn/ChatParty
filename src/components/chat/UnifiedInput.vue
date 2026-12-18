@@ -269,6 +269,7 @@
 </template>
 
 <script setup lang="ts">
+import { logger } from '../../utils/logger'
 import {
   computed, onMounted, onUnmounted, ref, nextTick
 } from 'vue'
@@ -287,17 +288,22 @@ import {
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useChatStore, useLayoutStore } from '../../stores'
-import { useReviewStore } from '../../stores/review'
 import AgentSelector from './AgentSelector.vue'
 import SkillBar from './SkillBar.vue'
 import { useDiscussionStore } from '../../stores/discussion'
 import { discussionService } from '../../services/DiscussionService'
 import { messageDispatcher } from '../../services/MessageDispatcher'
-import { reviewService } from '../../services/ReviewService'
-import type { MessageSendResult } from '../../services/MessageDispatcher'
-import type { AIProvider } from '@/types'
 import { getConfigValue, setConfigValue } from '@/utils/configStorage'
 import PromptManager from './PromptManager.vue'
+import { useTextareaResize } from '../../composables/useTextareaResize'
+import { useAttachment } from '../../composables/useAttachment'
+import { useMessageSend } from '../../composables/useMessageSend'
+import { useProviderSelection } from '../../composables/useProviderSelection'
+import { StatusMonitorService } from '../../services/status/StatusMonitorService'
+
+interface PromptTemplate {
+  content: string
+}
 
 const chatStore = useChatStore()
 const layoutStore = useLayoutStore()
@@ -308,17 +314,16 @@ const emit = defineEmits<{(e: 'summary'): void
   (e: 'open-comparison'): void
 }>()
 
-const draggedProvider = ref<AIProvider | null>(null)
-
-const selectedProviders = computed({
-  get: () => chatStore.selectedProviders,
-  set: (value: string[]) => {
-    chatStore.updateSelectedProviders(value)
-  }
-})
-
-// AI状态管理
-const aiStatusMap = ref<{ [providerId: string]: 'waiting_input' | 'responding' | 'completed' }>({})
+const {
+  selectedProviders,
+  sortedProviders,
+  handleProviderSelection,
+  handleDragStart,
+  handleDragOver,
+  handleDragLeave,
+  handleDragEnd,
+  handleDrop
+} = useProviderSelection()
 
 // Prompt 管理器
 const promptManagerVisible = ref<boolean>(false)
@@ -332,7 +337,7 @@ const discussionStore = useDiscussionStore()
 /**
  * 切换讨论面板 - 打开侧边栏讨论Tab
  */
-const handleDiscussionToggle = () => {
+const handleDiscussionToggle = (): void => {
   if (discussionStore.isRunning) {
     discussionService.stopDiscussion()
     return
@@ -343,15 +348,35 @@ const handleDiscussionToggle = () => {
 // 默认 Prompt
 const DEFAULT_PROMPT = '请帮我分析以下内容，并提供详细的建议和解决方案。'
 
-// 输入框交互优化相关数据
-const textareaRef = ref<any>(null)
-const isExpanded = ref<boolean>(false)
-const isResizing = ref<boolean>(false)
-const minRows = ref<number>(3)
-const maxRows = ref<number>(8)
-const preferredHeight = ref<number | null>(null)
-const resizeStartY = ref<number>(0)
-const resizeStartHeight = ref<number>(0)
+// 输入框自动高度与拖拽调整
+const {
+  textareaRef,
+  isExpanded,
+  minRows,
+  autoResize,
+  handleInput,
+  handleFocus,
+  handleBlur,
+  startResize,
+  toggleExpand,
+  savePreferredHeight,
+  loadPreferredHeight
+} = useTextareaResize()
+
+const {
+  attachedFiles,
+  fileInputRef,
+  triggerFileSelect,
+  removeFile,
+  handleFileInputChange,
+  appendFileContentToMessage,
+  sendBinaryFilesToWebViews,
+  formatFileSize
+} = useAttachment()
+
+// AI 状态监控
+const statusMonitor = new StatusMonitorService(() => chatStore.providers)
+const { aiStatusMap } = statusMonitor
 
 // 计算属性
 const currentMessage = computed({
@@ -365,175 +390,13 @@ const currentMessage = computed({
   }
 })
 
-const availableProviders = computed(() => chatStore.providers)
-
-const sortedProviders = computed(() => {
-  const providers = [...availableProviders.value]
-  return providers.sort((a, b) => {
-    const aSelected = selectedProviders.value.includes(a.id)
-    const bSelected = selectedProviders.value.includes(b.id)
-
-    if (aSelected && !bSelected) {
-      return -1
-    }
-    if (!aSelected && bSelected) {
-      return 1
-    }
-
-    if (aSelected && bSelected) {
-      const aIndex = selectedProviders.value.indexOf(a.id)
-      const bIndex = selectedProviders.value.indexOf(b.id)
-      return bIndex - aIndex
-    }
-
-    return 0
-  })
-})
-
-// 应用选中的提供商到聊天存储
-const applySelectedProviders = (): void => {
-  chatStore.providers.forEach((provider) => {
-    const shouldEnable = selectedProviders.value.includes(provider.id)
-    if (provider.isEnabled !== shouldEnable) {
-      chatStore.toggleProvider(provider.id, shouldEnable)
-    }
-  })
-}
-
-// 处理提供商选择变化
-const handleProviderSelection = (value: string[]): void => {
-  availableProviders.value.forEach((item: AIProvider) => {
-    if (!value.includes(item.id)) {
-      item.isLoggedIn = false
-    }
-  })
-  applySelectedProviders()
-}
-
-const handleDragStart = (event: DragEvent, provider: AIProvider): void => {
-  draggedProvider.value = provider
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-  }
-  const target = event.target as HTMLElement
-  const checkbox = target.closest('.provider-checkbox')
-  if (checkbox) {
-    checkbox.classList.add('dragging')
-  }
-}
-
-const handleDragOver = (event: DragEvent): void => {
-  event.preventDefault()
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = 'move'
-  }
-  const target = event.target as HTMLElement
-  const checkbox = target.closest('.provider-checkbox')
-  if (checkbox && !checkbox.classList.contains('dragging')) {
-    checkbox.classList.add('drag-over')
-  }
-}
-
-const handleDragLeave = (event: DragEvent): void => {
-  const target = event.target as HTMLElement
-  const checkbox = target.closest('.provider-checkbox')
-  if (checkbox) {
-    checkbox.classList.remove('drag-over')
-  }
-}
-
-const handleDragEnd = (): void => {
-  const draggingCheckboxes = document.querySelectorAll('.provider-checkbox.dragging')
-  draggingCheckboxes.forEach((el) => el.classList.remove('dragging'))
-  const dragOverCheckboxes = document.querySelectorAll('.provider-checkbox.drag-over')
-  dragOverCheckboxes.forEach((el) => el.classList.remove('drag-over'))
-}
-
-const handleDrop = (event: DragEvent, targetProvider: AIProvider): void => {
-  event.preventDefault()
-
-  const target = event.target as HTMLElement
-  const checkbox = target.closest('.provider-checkbox')
-  if (checkbox) {
-    checkbox.classList.remove('drag-over')
-  }
-
-  if (!draggedProvider.value || draggedProvider.value.id === targetProvider.id) {
-    draggedProvider.value = null
-    return
-  }
-
-  const draggedIndex = selectedProviders.value.indexOf(draggedProvider.value.id)
-  const targetIndex = selectedProviders.value.indexOf(targetProvider.id)
-
-  if (draggedIndex !== -1 && targetIndex !== -1) {
-    const newSelectedProviders = [...selectedProviders.value]
-    newSelectedProviders.splice(draggedIndex, 1)
-    newSelectedProviders.splice(targetIndex, 0, draggedProvider.value.id)
-    selectedProviders.value = newSelectedProviders
-  }
-
-  draggedProvider.value = null
-}
-
 // 处理图标加载错误
 const handleIconError = (event: Event): void => {
   const img = event.target as HTMLImageElement
   img.src = '/icons/default.svg'
 }
 
-// AI状态相关方法
-const getProviderAIStatus = (
-  providerId: string
-): 'waiting_input' | 'responding' | 'completed' | undefined => aiStatusMap.value[providerId]
-
-const updateAIStatus = (providerId: string, status: 'waiting_input' | 'responding' | 'completed'): void => {
-  aiStatusMap.value[providerId] = status
-}
-
-const stopAIStatusMonitoring = async(): Promise<void> => {
-  try {
-    if (window.electronAPI) {
-      const { loggedInProviders } = chatStore
-
-      for (const provider of loggedInProviders) {
-        const result = await window.electronAPI.stopAIStatusMonitoring({
-          providerId: provider.id
-        })
-
-        if (result.success) {
-          console.log(`AI状态监控已停止: ${provider.name}`)
-        }
-      }
-    }
-  } catch (error) {
-    console.error('停止AI状态监控失败:', error)
-  }
-}
-
-// 处理AI状态变化事件
-const handleAIStatusChange = (data: any) => {
-  const {
-    providerId, status, details
-  } = data
-
-  console.log(`AI状态变化: ${providerId} -> ${status}`, details)
-
-  // 更新状态映射
-  updateAIStatus(providerId, status)
-
-  // 根据状态变化进行相应处理
-  if (status === 'responding') {
-    // AI开始回答，可以在这里添加相关逻辑
-    console.log(`${providerId} 开始回答`)
-  } else if (status === 'completed') {
-    // AI回答完成，可以在这里添加相关逻辑
-    console.log(`${providerId} 回答完成`)
-  } else if (status === 'waiting_input') {
-    // AI等待输入，可以在这里添加相关逻辑
-    console.log(`${providerId} 等待输入`)
-  }
-}
+const getProviderAIStatus = (providerId: string) => statusMonitor.getProviderAIStatus(providerId)
 
 const loggedInCount = computed(() => chatStore.loggedInCount)
 
@@ -562,215 +425,6 @@ const inputPlaceholder = computed(() => {
   return '输入您的消息，将同时发送给所有已登录的AI...'
 })
 
-// 输入框交互优化相关方法
-
-/**
- * 获取 textarea 的行高与内边距（用于按像素控制高度）
- */
-const getTextareaMetrics = (): { textarea: HTMLTextAreaElement, lineHeight: number, padding: number } | null => {
-  if (!textareaRef.value) return null
-  const textarea = textareaRef.value.$el.querySelector('.el-textarea__inner') as HTMLTextAreaElement
-  if (!textarea) return null
-  const computedStyle = getComputedStyle(textarea)
-  const lineHeight = parseFloat(computedStyle.lineHeight)
-  const padding = parseFloat(computedStyle.paddingTop) + parseFloat(computedStyle.paddingBottom)
-  if (!Number.isFinite(lineHeight) || lineHeight <= 0) return null
-  return { textarea, lineHeight, padding }
-}
-
-/**
- * 计算指定行数对应的高度（像素）
- */
-const rowsToHeight = (lineHeight: number, padding: number, rows: number): number => lineHeight * rows + padding
-
-/**
- * 自动调整输入框高度
- * 直接写 DOM 高度、不修改响应式 rows，避免输入时触发组件更新导致输入框重新聚焦、光标抖动
- */
-const autoResize = (): void => {
-  if (isResizing.value || isExpanded.value) return
-
-  const metrics = getTextareaMetrics()
-  if (!metrics) return
-
-  const { textarea, lineHeight, padding } = metrics
-  const minHeight = rowsToHeight(lineHeight, padding, minRows.value)
-  const maxHeight = rowsToHeight(lineHeight, padding, maxRows.value)
-  const contentHeight = textarea.scrollHeight
-
-  const nextHeight = Math.max(minHeight, Math.min(maxHeight, contentHeight))
-  textarea.style.height = `${nextHeight}px`
-  textarea.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden'
-}
-
-/**
- * 处理输入事件
- */
-const handleInput = (): void => {
-  autoResize()
-}
-
-/**
- * 处理聚焦事件
- */
-const handleFocus = (): void => {
-  // 聚焦时可以添加一些视觉反馈
-}
-
-/**
- * 处理失焦事件
- */
-const handleBlur = (): void => {
-  // 失焦时保存用户偏好的高度
-  savePreferredHeight()
-}
-
-/**
- * 开始调整大小
- */
-const startResize = (event: MouseEvent | TouchEvent): void => {
-  if (isExpanded.value) return
-
-  isResizing.value = true
-
-  // 获取起始位置
-  if (event instanceof MouseEvent) {
-    resizeStartY.value = event.clientY
-  } else {
-    resizeStartY.value = event.touches[0].clientY
-  }
-
-  // 获取起始高度
-  const metrics = getTextareaMetrics()
-  if (metrics) {
-    resizeStartHeight.value = metrics.textarea.offsetHeight
-  }
-
-  // 添加事件监听器
-  document.addEventListener('mousemove', resize)
-  document.addEventListener('touchmove', resize)
-  document.addEventListener('mouseup', stopResize)
-  document.addEventListener('touchend', stopResize)
-
-  // 防止默认行为
-  event.preventDefault()
-}
-
-/**
- * 调整大小
- */
-const resize = (event: MouseEvent | TouchEvent): void => {
-  if (!isResizing.value) return
-
-  // 获取当前位置
-  let currentY: number
-  if (event instanceof MouseEvent) {
-    currentY = event.clientY
-  } else {
-    currentY = event.touches[0].clientY
-  }
-
-  const metrics = getTextareaMetrics()
-  if (!metrics) return
-
-  const { textarea, lineHeight, padding } = metrics
-  const deltaY = currentY - resizeStartY.value
-  const minHeight = rowsToHeight(lineHeight, padding, minRows.value)
-  const maxHeight = rowsToHeight(lineHeight, padding, maxRows.value)
-  const nextHeight = Math.max(minHeight, Math.min(maxHeight, resizeStartHeight.value + deltaY))
-
-  textarea.style.height = `${nextHeight}px`
-  textarea.style.overflowY = nextHeight >= maxHeight ? 'auto' : 'hidden'
-
-  // 更新起始位置和高度
-  resizeStartY.value = currentY
-  resizeStartHeight.value = nextHeight
-}
-
-/**
- * 停止调整大小
- */
-const stopResize = (): void => {
-  isResizing.value = false
-
-  // 移除事件监听器
-  document.removeEventListener('mousemove', resize)
-  document.removeEventListener('touchmove', resize)
-  document.removeEventListener('mouseup', stopResize)
-  document.removeEventListener('touchend', stopResize)
-
-  // 保存用户偏好的高度
-  savePreferredHeight()
-}
-
-/**
- * 切换全屏状态
- */
-const toggleExpand = (): void => {
-  isExpanded.value = !isExpanded.value
-
-  const metrics = getTextareaMetrics()
-  if (metrics) {
-    const { textarea, lineHeight, padding } = metrics
-    if (isExpanded.value) {
-      const maxHeight = rowsToHeight(lineHeight, padding, maxRows.value)
-      textarea.style.height = `${maxHeight}px`
-      textarea.style.overflowY = 'auto'
-    } else {
-      autoResize()
-    }
-  }
-
-  // 保存用户偏好
-  savePreferredHeight()
-}
-
-/**
- * 保存用户偏好的高度
- */
-const savePreferredHeight = (): void => {
-  const metrics = getTextareaMetrics()
-  if (metrics) {
-    preferredHeight.value = metrics.textarea.offsetHeight
-    setConfigValue('textarea-preferred-height', {
-      height: preferredHeight.value,
-      isExpanded: isExpanded.value
-    })
-  }
-}
-
-/**
- * 加载用户偏好的高度
- */
-const loadPreferredHeight = (): void => {
-  try {
-    const stored = getConfigValue<{ height?: number; isExpanded?: boolean } | null>(
-      'textarea-preferred-height',
-      null
-    )
-    if (!stored) return
-
-    const { height, isExpanded: expanded } = stored
-    preferredHeight.value = height ?? null
-    isExpanded.value = expanded ?? false
-
-    const metrics = getTextareaMetrics()
-    if (!metrics) return
-
-    const { textarea, lineHeight, padding } = metrics
-    const maxHeight = rowsToHeight(lineHeight, padding, maxRows.value)
-    if (expanded) {
-      textarea.style.height = `${maxHeight}px`
-      textarea.style.overflowY = 'auto'
-    } else if (height) {
-      const minHeight = rowsToHeight(lineHeight, padding, minRows.value)
-      textarea.style.height = `${Math.max(minHeight, Math.min(maxHeight, height))}px`
-    }
-  } catch (error) {
-    console.error('加载用户偏好的高度失败:', error)
-  }
-}
-
 /**
  * 保存快捷 Prompt
  */
@@ -778,7 +432,7 @@ const saveQuickPrompt = (): void => {
   try {
     setConfigValue('quick-prompt', { content: quickPrompt.value })
   } catch (error) {
-    console.error('保存快捷 Prompt 失败:', error)
+    logger.error('保存快捷 Prompt 失败:', error)
   }
 }
 
@@ -796,260 +450,23 @@ const loadQuickPrompt = (): void => {
       saveQuickPrompt()
     }
   } catch (error) {
-    console.error('加载快捷 Prompt 失败:', error)
+    logger.error('加载快捷 Prompt 失败:', error)
     quickPrompt.value = DEFAULT_PROMPT
   }
 }
 
-/**
- * 发送消息
- */
-const handleSend = async(): Promise<void> => {
-  if (loggedInCount.value === 0) {
-    ElMessage.warning('请先登录至少一个AI网站')
-    return
-  }
-
-  if (!currentMessage.value.trim()) {
-    ElMessage.warning('请输入消息内容')
-    return
-  }
-
-  try {
-    const { loggedInProviders } = chatStore
-
-    if (attachedFiles.value.length > 0) {
-      appendFileContentToMessage()
-      sendBinaryFilesToWebViews()
-    }
-
-    const messageContent = currentMessage.value
-
-    chatStore.clearCurrentMessage()
-    attachedFiles.value = []
-
-    // 使用消息分发器发送消息
-    const results = await messageDispatcher.sendMessage(messageContent, loggedInProviders)
-
-    // 处理发送结果
-    const successCount = results.filter((result) => result.success).length
-    const errorCount = results.length - successCount
-
-    // 将消息添加到对话历史
-    results.forEach((result) => {
-      const message = {
-        id: result.messageId,
-        content: messageContent,
-        timestamp: result.timestamp,
-        sender: 'user' as const,
-        providerId: result.providerId,
-        status: result.success ? ('sent' as const) : ('error' as const),
-        errorMessage: result.error
-      }
-      chatStore.addMessage(result.providerId, message)
-    })
-
-    // 显示结果消息
-    if (successCount > 0 && errorCount === 0) {
-      ElMessage.success(`消息已成功发送到 ${successCount} 个AI`)
-    } else if (successCount > 0 && errorCount > 0) {
-      ElMessage.warning(`消息已发送到 ${successCount} 个AI，${errorCount} 个发送失败`)
-    } else {
-      ElMessage.error('所有消息发送失败')
-    }
-
-    // P3: 自动评审触发 - 如果开启了自动评审，在消息发送成功后触发
-    if (successCount >= 2) {
-      triggerAutoReviewIfNeeded(messageContent, loggedInProviders)
-    }
-  } catch (error) {
-    console.error('Failed to send messages:', error)
-    ElMessage.error('发送消息失败')
-  }
-}
-
-/**
- * 自动评审触发（P3）
- */
-const triggerAutoReviewIfNeeded = (messageContent: string, providers: AIProvider[]) => {
-  try {
-    const reviewStore = useReviewStore()
-
-    if (!reviewStore.config.autoReview || !reviewStore.config.reviewerProviderId) return
-
-    // 延迟触发，等待AI回答完成
-    reviewService.autoReview(
-      messageContent,
-      providers,
-      reviewStore.config.reviewerProviderId
-    )
-  } catch (error) {
-    // 自动评审失败不影响主流程
-    console.warn('自动评审触发失败:', error)
-  }
-}
-
-/**
- * 刷新连接
- */
-const handleRefresh = async(): Promise<void> => {
-  try {
-    messageDispatcher.resetAllStatus()
-    if (window.electronAPI) {
-      await window.electronAPI.refreshAllWebViews()
-      ElMessage.success('连接状态已刷新')
-    }
-  } catch (error) {
-    console.error('Failed to refresh connections:', error)
-    ElMessage.error('刷新连接失败')
-  }
-}
-
-interface AttachedFile {
-  name: string
-  size: number
-  mimeType: string
-  base64: string
-  isText: boolean
-}
-
-const attachedFiles = ref<AttachedFile[]>([])
-
-const TEXT_MIME_PREFIXES = ['text/', 'application/json', 'application/xml', 'application/javascript']
-
-const isTextMimeType = (mimeType: string): boolean => TEXT_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix))
-
-const formatFileSize = (bytes: number): string => {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-const triggerFileSelect = async(): Promise<void> => {
-  if (!window.electronAPI) return
-
-  try {
-    const result = await window.electronAPI.openFileDialog({ multiSelections: true })
-    if (!result || result.canceled || !result.filePaths || result.filePaths.length === 0) return
-
-    for (const filePath of result.filePaths) {
-      const fileResult = await window.electronAPI.readFile({ filePath })
-      if (!fileResult.success) continue
-
-      const exists = attachedFiles.value.some((f) => f.name === fileResult.name)
-      if (exists) continue
-
-      attachedFiles.value.push({
-        name: fileResult.name,
-        size: fileResult.size,
-        mimeType: fileResult.mimeType,
-        base64: fileResult.base64,
-        isText: isTextMimeType(fileResult.mimeType)
-      })
-    }
-  } catch (error) {
-    console.error('File select error:', error)
-    ElMessage.error('选择文件失败')
-  }
-}
-
-const removeFile = (index: number): void => {
-  attachedFiles.value.splice(index, 1)
-}
-
-const handleFileInputChange = (event: Event): void => {
-  const input = event.target as HTMLInputElement
-  if (!input.files) return
-
-  for (const file of Array.from(input.files)) {
-    const exists = attachedFiles.value.some((f) => f.name === file.name)
-    if (exists) continue
-
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = String(reader.result)
-      attachedFiles.value.push({
-        name: file.name,
-        size: file.size,
-        mimeType: file.type,
-        base64: result.split(',')[1],
-        isText: isTextMimeType(file.type)
-      })
-    }
-    reader.readAsDataURL(file)
-  }
-  input.value = ''
-}
-
-const appendFileContentToMessage = (): void => {
-  const textFiles = attachedFiles.value.filter((f) => f.isText && f.size < 50 * 1024)
-  textFiles.forEach((file) => {
-    try {
-      const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0))
-      const decoded = new TextDecoder('utf-8').decode(bytes)
-      chatStore.currentMessage += `\n\n\`\`\`${getLangFromMime(file.mimeType)}:${file.name}\n${decoded}\n\`\`\``
-    } catch {
-      chatStore.currentMessage += `\n\n[附件: ${file.name} (${formatFileSize(file.size)})]`
-    }
-  })
-}
-
-const getLangFromMime = (mimeType: string): string => {
-  const map: Record<string, string> = {
-    'text/javascript': 'javascript',
-    'text/typescript': 'typescript',
-    'application/json': 'json',
-    'text/xml': 'xml',
-    'text/html': 'html',
-    'text/css': 'css',
-    'text/x-python': 'python',
-    'text/x-java-source': 'java',
-    'text/x-c': 'c',
-    'text/x-c++src': 'cpp',
-    'text/x-go': 'go',
-    'text/x-rust': 'rust',
-    'text/x-ruby': 'ruby',
-    'text/x-php': 'php',
-    'text/x-shellscript': 'bash',
-    'text/x-sql': 'sql',
-    'text/yaml': 'yaml'
-  }
-  return map[mimeType] || ''
-}
-
-const sendBinaryFilesToWebViews = async(): Promise<void> => {
-  const filesToSend = attachedFiles.value
-  const loggedIn = chatStore.loggedInProviders
-
-  if (filesToSend.length === 0 || loggedIn.length === 0) return
-
-  const { getFileUploadScript } = await import('../../utils/UploadScripts')
-  let successCount = 0
-  let failCount = 0
-
-  for (const provider of loggedIn) {
-    for (const file of filesToSend) {
-      try {
-        const script = getFileUploadScript(provider.id, {
-          name: file.name,
-          mimeType: file.mimeType,
-          base64: file.base64
-        })
-        await window.electronAPI.executeScriptInWebView(provider.webviewId, script)
-        successCount++
-      } catch (error) {
-        console.error(`Upload ${file.name} to ${provider.name} failed:`, error)
-        failCount++
-      }
-    }
-  }
-
-  if (successCount > 0) {
-    ElMessage.success(`${successCount} 个文件已发送到各AI${failCount > 0 ? `，${failCount} 个失败` : ''}`)
-  } else if (failCount > 0) {
-    ElMessage.warning('文件发送失败，请检查网站是否支持文件上传')
-  }
-}
+const {
+  handleSend,
+  handleRefresh,
+  bindDispatcherEvents,
+  unbindDispatcherEvents
+} = useMessageSend({
+  currentMessage,
+  attachedFiles,
+  loggedInCount,
+  appendFileContentToMessage,
+  sendBinaryFilesToWebViews
+})
 
 /**
  * 清空输入
@@ -1068,13 +485,9 @@ const handleNewChat = async(): Promise<void> => {
   }
 
   try {
-    // 获取已登录的提供商
     const { loggedInProviders } = chatStore
-
-    // 使用messageDispatcher发送新建对话脚本
     const results = await messageDispatcher.sendNewChatScript(loggedInProviders.map((provider) => provider.id))
 
-    // 检查发送结果
     const successCount = results.filter((result) => result.success).length
     const errorCount = results.filter((result) => !result.success).length
 
@@ -1086,7 +499,7 @@ const handleNewChat = async(): Promise<void> => {
       ElMessage.error('新建对话请求发送失败')
     }
   } catch (error) {
-    console.error('Failed to create new chat:', error)
+    logger.error('Failed to create new chat:', error)
     ElMessage.error('新建对话失败')
   }
 }
@@ -1101,7 +514,7 @@ const handleOpenPromptManager = (): void => {
 /**
  * 应用 Prompt
  */
-const handleApplyPrompt = (prompt: any, userInput?: string): void => {
+const handleApplyPrompt = (prompt: PromptTemplate, userInput?: string): void => {
   let { content } = prompt
 
   if (userInput) {
@@ -1151,21 +564,6 @@ const handleApplyQuickPrompt = (): void => {
 }
 
 /**
- * 处理消息分发器状态变化
- */
-const handleStatusChanged = (data: { providerId: string; status: string; messageId: string; error?: any }) => {
-  // 更新聊天存储中的发送状态
-  chatStore.setSendingStatus(data.providerId, data.status as any)
-}
-
-/**
- * 处理消息发送完成
- */
-const handleMessageSent = (data: { messageId: string; results: MessageSendResult[] }) => {
-  console.log('Message sent:', data)
-}
-
-/**
  * 处理总结按钮点击
  */
 const handleSummary = (): void => {
@@ -1178,7 +576,6 @@ const handleSummary = (): void => {
     return
   }
 
-  // 触发总结事件，由父组件处理
   emit('summary')
 }
 
@@ -1189,22 +586,12 @@ const handleComparison = (): void => {
   emit('open-comparison')
 }
 
-let unsubscribeAIStatusChange: (() => void) | null = null
-
 /**
  * 组件挂载时设置事件监听
  */
 onMounted(() => {
-  messageDispatcher.on('status-changed', handleStatusChanged)
-  messageDispatcher.on('message-sent', handleMessageSent)
-
-  // 监听AI状态变化事件
-  if (window.electronAPI && window.electronAPI.onAIStatusChange) {
-    unsubscribeAIStatusChange = window.electronAPI.onAIStatusChange(handleAIStatusChange)
-  }
-
-  // 监听登录状态变化事件
-  window.addEventListener('login-status-changed', handleLoginStatusChanged as EventListener)
+  bindDispatcherEvents()
+  statusMonitor.attachEvents()
 
   // 组件挂载后，加载用户偏好的高度
   nextTick(() => {
@@ -1215,150 +602,20 @@ onMounted(() => {
   loadQuickPrompt()
 
   // 初始检查：为当前已登录的提供商启动AI状态监控
-  startAIStatusMonitoringForLoggedInProviders()
+  statusMonitor.startMonitoringForLoggedInProviders()
 })
-
-/**
- * 处理登录状态变化事件
- */
-const handleLoginStatusChanged = (event: CustomEvent) => {
-  const { providerId, isLoggedIn } = event.detail
-  console.log(`登录状态变化: ${providerId} -> ${isLoggedIn ? '已登录' : '未登录'}`)
-
-  if (isLoggedIn) {
-    // 用户从未登录状态变为登录状态，启动AI状态监控
-    startAIStatusMonitoringForProvider(providerId)
-  } else {
-    // 用户从登录状态变为未登录状态，停止AI状态监控
-    stopAIStatusMonitoringForProvider(providerId)
-  }
-}
-
-/**
- * 为当前已登录的提供商启动AI状态监控
- */
-const startAIStatusMonitoringForLoggedInProviders = async(): Promise<void> => {
-  const { loggedInProviders } = chatStore
-
-  if (loggedInProviders.length === 0) {
-    console.log('没有已登录的提供商，跳过AI状态监控启动')
-    return
-  }
-
-  console.log(`为${loggedInProviders.length}个已登录提供商启动AI状态监控`)
-
-  for (const provider of loggedInProviders) {
-    await startAIStatusMonitoringForProvider(provider.id)
-  }
-}
-
-/**
- * 为单个提供商启动AI状态监控
- */
-const startAIStatusMonitoringForProvider = async(providerId: string): Promise<void> => {
-  try {
-    if (!window.electronAPI) {
-      console.warn('electronAPI不可用，无法启动AI状态监控')
-      return
-    }
-    if (providerId.includes('summary')) {
-      console.warn('总结模型不支持AI状态监控')
-      return
-    }
-
-    const provider = chatStore.providers.find((p) => p.id === providerId)
-    if (!provider) {
-      console.warn(`提供商不存在: ${providerId}`)
-      return
-    }
-
-    const webviewId = `webview-${providerId}`
-    console.log(`启动AI状态监控: ${provider.name} (webviewId: ${webviewId})`)
-
-    // 延迟启动，确保webview和登录检测脚本已完全加载
-    setTimeout(async() => {
-      try {
-        const result = await window.electronAPI.startAIStatusMonitoring({
-          webviewId,
-          providerId
-        })
-
-        if (result.success) {
-          console.log(`AI状态监控已启动: ${provider.name}`)
-        } else {
-          console.warn(`AI状态监控启动失败: ${provider.name}`, result.error)
-
-          // 启动失败时重试
-          setTimeout(() => {
-            startAIStatusMonitoringForProvider(providerId)
-          }, 2000)
-        }
-      } catch (error) {
-        console.error(`启动AI状态监控时发生错误: ${provider.name}`, error)
-
-        // 发生错误时重试
-        setTimeout(() => {
-          startAIStatusMonitoringForProvider(providerId)
-        }, 2000)
-      }
-    }, 1000) // 延迟1秒，确保登录检测脚本已执行
-  } catch (error) {
-    console.error(`启动AI状态监控失败: ${providerId}`, error)
-  }
-}
-
-/**
- * 为单个提供商停止AI状态监控
- */
-const stopAIStatusMonitoringForProvider = async(providerId: string): Promise<void> => {
-  try {
-    if (!window.electronAPI) {
-      console.warn('electronAPI不可用，无法停止AI状态监控')
-      return
-    }
-    if (providerId.includes('summary')) {
-      return
-    }
-
-    const provider = chatStore.providers.find((p) => p.id === providerId)
-    if (!provider) {
-      console.warn(`提供商不存在: ${providerId}`)
-      return
-    }
-
-    console.log(`停止AI状态监控: ${provider.name}`)
-
-    const result = await window.electronAPI.stopAIStatusMonitoring({
-      providerId
-    })
-
-    if (result.success) {
-      console.log(`AI状态监控已停止: ${provider.name}`)
-    } else {
-      console.warn(`AI状态监控停止失败: ${provider.name}`, result.error)
-    }
-  } catch (error) {
-    console.error(`停止AI状态监控失败: ${providerId}`, error)
-  }
-}
 
 /**
  * 组件卸载时清理事件监听
  */
 onUnmounted(() => {
-  messageDispatcher.off('status-changed', handleStatusChanged)
-  messageDispatcher.off('message-sent', handleMessageSent)
+  unbindDispatcherEvents()
 
   // 保存用户偏好的高度
   savePreferredHeight()
 
-  // 移除AI状态变化事件监听
-  if (unsubscribeAIStatusChange) {
-    unsubscribeAIStatusChange()
-  }
-
-  // 停止AI状态监控
-  stopAIStatusMonitoring()
+  // 停止AI状态监控并移除事件监听
+  statusMonitor.dispose()
 })
 </script>
 

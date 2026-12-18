@@ -242,135 +242,20 @@
       </template>
     </el-dialog>
 
-    <el-dialog
+    <PromptEditorDialog
       v-model="editDialogVisible"
-      :title="isEditMode ? '编辑 Prompt' : '新建 Prompt'"
-      width="60%"
-      :close-on-click-modal="false"
-    >
-      <el-form
-        ref="formRef"
-        :model="formData"
-        :rules="formRules"
-        label-width="100px"
-      >
-        <el-form-item
-          label="名称"
-          prop="name"
-        >
-          <el-input
-            v-model="formData.name"
-            placeholder="输入 prompt 名称"
-          />
-        </el-form-item>
+      :prompt="editPrompt"
+      :categories="categories"
+      :variables="availableVariables"
+      :default-category="editDefaultCategory"
+      @saved="handleSaved"
+    />
 
-        <el-form-item
-          label="分类"
-          prop="category"
-        >
-          <el-select
-            v-model="formData.category"
-            placeholder="选择或输入分类"
-            filterable
-            allow-create
-            @change="handleCategoryChange"
-          >
-            <el-option
-              v-for="category in categories"
-              :key="category"
-              :label="category"
-              :value="category"
-            />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item
-          label="内容"
-          prop="content"
-        >
-          <el-input
-            ref="contentTextareaRef"
-            v-model="formData.content"
-            type="textarea"
-            :rows="12"
-            placeholder="输入 prompt 内容，可以使用 {{user_input}} 作为替换符..."
-          />
-        </el-form-item>
-
-        <el-form-item label="变量提示">
-          <div class="variables-hint">
-            <p>可用的变量：</p>
-            <el-tag
-              v-for="variable in availableVariables"
-              :key="variable.name"
-              class="variable-hint-tag"
-              @click="insertVariable(variable.name)"
-            >
-              {{ variable.name }} - {{ variable.description }}
-            </el-tag>
-          </div>
-        </el-form-item>
-
-        <el-form-item label="描述">
-          <el-input
-            v-model="formData.description"
-            type="textarea"
-            :rows="3"
-            placeholder="输入 prompt 描述（可选）"
-          />
-        </el-form-item>
-      </el-form>
-
-      <template #footer>
-        <el-button @click="editDialogVisible = false">
-          取消
-        </el-button>
-        <el-button
-          type="primary"
-          @click="handleSave"
-        >
-          保存
-        </el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog
+    <PromptCategoryDialog
       v-model="categoryDialogVisible"
-      title="新建分类"
-      width="400px"
-      :close-on-click-modal="false"
-    >
-      <el-form
-        ref="categoryFormRef"
-        :model="categoryFormData"
-        :rules="categoryFormRules"
-        label-width="80px"
-      >
-        <el-form-item
-          label="分类名称"
-          prop="name"
-        >
-          <el-input
-            v-model="categoryFormData.name"
-            placeholder="输入分类名称"
-            maxlength="20"
-            show-word-limit
-          />
-        </el-form-item>
-      </el-form>
-
-      <template #footer>
-        <el-button @click="categoryDialogVisible = false">
-          取消
-        </el-button>
-        <el-button
-          type="primary"
-          @click="handleSaveCategory"
-        >
-          确定
-        </el-button>
-      </template>
-    </el-dialog>
+      :existing-categories="categories"
+      @saved="handleCategorySaved"
+    />
 
     <input
       ref="fileInputRef"
@@ -383,40 +268,19 @@
 </template>
 
 <script setup lang="ts">
+import { logger } from '../../utils/logger'
 import {
-  ref, computed, onMounted, watch, nextTick
+  ref, computed, onMounted, watch
 } from 'vue'
 import {
   Search, Plus, Edit, Delete, Position, Share, Star, Rank
 } from '@element-plus/icons-vue'
-import {
-  ElMessage, ElMessageBox, type FormInstance, type FormRules
-} from 'element-plus'
-import { getConfigValue, setConfigValue } from '../../utils/configStorage'
-
-interface Prompt {
-  id: string
-  name: string
-  content: string
-  category: string
-  description?: string
-  isFavorite: boolean
-  useCount: number
-  createdAt: string
-  updatedAt: string
-  lastUsedAt?: string
-  order: number
-}
-
-interface UseHistory {
-  timestamp: string
-  context: string
-}
-
-interface Variable {
-  name: string
-  description: string
-}
+import { ElMessage } from 'element-plus'
+import PromptEditorDialog from './PromptEditorDialog.vue'
+import PromptCategoryDialog from './PromptCategoryDialog.vue'
+import { usePromptLibrary, type PromptFormInput } from '../../composables/usePromptLibrary'
+import { extractPromptVariables } from '../../utils/promptLibrary'
+import type { Prompt } from '../../types/prompt'
 
 const props = defineProps<{
   modelValue: boolean
@@ -433,494 +297,99 @@ const dialogVisible = computed({
   set: (value: boolean) => emit('update:modelValue', value)
 })
 
-const searchKeyword = ref('')
-const selectedCategory = ref('all')
-const selectedPromptId = ref<string | null>(null)
-const prompts = ref<Prompt[]>([])
-const categories = ref<string[]>([])
-const useHistory = ref<UseHistory[]>([])
 const editDialogVisible = ref(false)
 const categoryDialogVisible = ref(false)
-const isEditMode = ref(false)
-const formRef = ref<FormInstance>()
-const categoryFormRef = ref<FormInstance>()
+const editPrompt = ref<Prompt | null>(null)
+const editDefaultCategory = ref<string | undefined>(undefined)
 const fileInputRef = ref<HTMLInputElement>()
-const contentTextareaRef = ref<any>()
+const draggedPrompt = ref<Prompt | null>(null)
 
-const formData = ref({
-  id: '',
-  name: '',
-  content: '',
-  category: '',
-  description: ''
+const {
+  categories,
+  useHistory,
+  selectedCategory,
+  searchKeyword,
+  selectedPromptId,
+  availableVariables,
+  filteredPrompts,
+  selectedPrompt,
+  loadPrompts,
+  savePrompt,
+  deletePrompt,
+  selectPrompt,
+  applyPrompt,
+  createCategory,
+  deleteCategory,
+  toggleFavorite,
+  markPromptUsed,
+  importPrompts,
+  resetToDefault,
+  sharePrompt,
+  exportPrompts,
+  reorderPrompts,
+  formatDate
+} = usePromptLibrary({
+  getUserInput: () => props.userInput,
+  onApply: (prompt, userInput) => emit('apply-prompt', prompt, userInput)
 })
 
-const formRules: FormRules = {
-  name: [
-    { required: true, message: '请输入 prompt 名称', trigger: 'blur' }
-  ],
-  content: [
-    { required: true, message: '请输入 prompt 内容', trigger: 'blur' }
-  ],
-  category: [
-    { required: true, message: '请选择或输入分类', trigger: 'change' }
-  ]
-}
-
-const categoryFormData = ref({
-  name: ''
-})
-
-const categoryFormRules: FormRules = {
-  name: [
-    { required: true, message: '请输入分类名称', trigger: 'blur' },
-    {
-      min: 1, max: 20, message: '分类名称长度在 1 到 20 个字符', trigger: 'blur'
-    }
-  ]
-}
-
-const availableVariables: Variable[] = [
-  { name: '{{user_input}}', description: '用户输入内容' },
-  { name: '{{date}}', description: '当前日期 (YYYY-MM-DD)' },
-  { name: '{{datetime}}', description: '当前日期时间 (YYYY-MM-DD HH:mm:ss)' }
-]
-
-const defaultPrompts: Prompt[] = [
-  {
-    id: 'default-1',
-    name: '代码审查',
-    category: '编程',
-    content: '请帮我审查以下代码，并提供改进建议：\n\n{{user_input}}',
-    description: '代码审查模板',
-    isFavorite: false,
-    useCount: 0,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    order: 0
-  },
-  {
-    id: 'default-2',
-    name: '文章总结',
-    category: '写作',
-    content: '请帮我总结以下文章的主要内容：\n\n{{user_input}}',
-    description: '文章总结模板',
-    isFavorite: false,
-    useCount: 0,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    order: 1
-  },
-  {
-    id: 'default-3',
-    name: '翻译助手',
-    category: '工具',
-    content: '请将以下内容翻译成中文：\n\n{{user_input}}',
-    description: '翻译助手模板',
-    isFavorite: false,
-    useCount: 0,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    order: 2
-  }
-]
-
-const filteredPrompts = computed(() => {
-  let result = [...prompts.value]
-
-  if (selectedCategory.value !== 'all') {
-    if (selectedCategory.value === 'favorite') {
-      result = result.filter((p) => p.isFavorite)
-    } else {
-      result = result.filter((p) => p.category === selectedCategory.value)
-    }
-  }
-
-  if (searchKeyword.value) {
-    const keyword = searchKeyword.value.toLowerCase()
-    result = result.filter(
-      (p) => p.name.toLowerCase().includes(keyword)
-        || p.content.toLowerCase().includes(keyword)
-        || p.description?.toLowerCase().includes(keyword)
-    )
-  }
-
-  return result.sort((a, b) => a.order - b.order)
-})
-
-const selectedPrompt = computed(() => {
-  if (!selectedPromptId.value) return null
-  return prompts.value.find((p) => p.id === selectedPromptId.value) || null
-})
-
-const extractVariables = (content: string): string[] => {
-  const regex = /\{\{([^}]+)\}\}/g
-  const variables: string[] = []
-  let match = regex.exec(content)
-
-  while (match !== null) {
-    variables.push(`{{${match[1]}}}`)
-    match = regex.exec(content)
-  }
-
-  return [...new Set(variables)]
-}
-
-const formatDate = (dateString?: string): string => {
-  if (!dateString) return '从未使用'
-  const date = new Date(dateString)
-  return date.toLocaleString('zh-CN')
-}
-
-const loadPrompts = (): void => {
-  try {
-    const stored = getConfigValue<Prompt[] | null>('prompts', null)
-    if (stored) {
-      prompts.value = stored
-    } else {
-      prompts.value = [...defaultPrompts]
-      savePrompts()
-    }
-  } catch (error) {
-    console.error('加载 prompts 失败:', error)
-    prompts.value = [...defaultPrompts]
-  }
-
-  try {
-    const storedCategories = getConfigValue<string[] | null>('categories', null)
-    if (storedCategories) {
-      categories.value = storedCategories
-    } else {
-      const categorySet = new Set(prompts.value.map((p) => p.category))
-      categories.value = Array.from(categorySet).sort()
-      saveCategories()
-    }
-  } catch (error) {
-    console.error('加载分类失败:', error)
-    const categorySet = new Set(prompts.value.map((p) => p.category))
-    categories.value = Array.from(categorySet).sort()
-  }
-}
-
-const savePrompts = (): void => {
-  try {
-    setConfigValue('prompts', prompts.value)
-  } catch (error) {
-    console.error('保存 prompts 失败:', error)
-    ElMessage.error('保存失败')
-  }
-}
-
-const saveCategories = (): void => {
-  try {
-    setConfigValue('categories', categories.value)
-  } catch (error) {
-    console.error('保存分类失败:', error)
-    ElMessage.error('保存分类失败')
-  }
-}
+const extractVariables = extractPromptVariables
 
 const handleCreate = (): void => {
-  isEditMode.value = false
-  formData.value = {
-    id: '',
-    name: '',
-    content: '',
-    category: categories.value[0] || '默认',
-    description: ''
-  }
+  editPrompt.value = null
+  editDefaultCategory.value = undefined
   editDialogVisible.value = true
 }
 
 const handleEdit = (prompt: Prompt): void => {
-  isEditMode.value = true
-  formData.value = {
-    id: prompt.id,
-    name: prompt.name,
-    content: prompt.content,
-    category: prompt.category,
-    description: prompt.description || ''
-  }
+  editPrompt.value = prompt
+  editDefaultCategory.value = undefined
   editDialogVisible.value = true
 }
 
-const handleSave = async(): Promise<void> => {
-  if (!formRef.value) return
-
-  await formRef.value.validate((valid) => {
-    if (valid) {
-      if (isEditMode.value) {
-        const index = prompts.value.findIndex((p) => p.id === formData.value.id)
-        if (index !== -1) {
-          prompts.value[index] = {
-            ...prompts.value[index],
-            name: formData.value.name,
-            content: formData.value.content,
-            category: formData.value.category,
-            description: formData.value.description,
-            updatedAt: new Date().toISOString()
-          }
-        }
-      } else {
-        const newPrompt: Prompt = {
-          id: `prompt-${Date.now()}`,
-          name: formData.value.name,
-          content: formData.value.content,
-          category: formData.value.category,
-          description: formData.value.description,
-          isFavorite: false,
-          useCount: 0,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          order: prompts.value.length
-        }
-        prompts.value.push(newPrompt)
-
-        if (!categories.value.includes(formData.value.category)) {
-          categories.value.push(formData.value.category)
-          categories.value.sort()
-          saveCategories()
-        }
-      }
-
-      savePrompts()
-      editDialogVisible.value = false
-      ElMessage.success('保存成功')
-    }
-  })
+const handleSaved = (input: PromptFormInput): void => {
+  savePrompt(input)
+  editDialogVisible.value = false
 }
 
 const handleDelete = async(prompt: Prompt): Promise<void> => {
-  try {
-    await ElMessageBox.confirm(
-      `确定要删除 prompt "${prompt.name}" 吗？`,
-      '确认删除',
-      {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning'
-      }
-    )
-
-    const index = prompts.value.findIndex((p) => p.id === prompt.id)
-    if (index !== -1) {
-      prompts.value.splice(index, 1)
-      savePrompts()
-
-      if (selectedPromptId.value === prompt.id) {
-        selectedPromptId.value = null
-      }
-
-      ElMessage.success('删除成功')
-    }
-  } catch (error) {
-    if (error !== 'cancel') {
-      console.error('删除失败:', error)
-      ElMessage.error('删除失败')
-    }
-  }
+  await deletePrompt(prompt)
 }
 
 const handleSelectPrompt = (prompt: Prompt): void => {
-  selectedPromptId.value = prompt.id
+  selectPrompt(prompt)
 }
 
 const handleApplyPrompt = (prompt: Prompt): void => {
-  let { content } = prompt
-
-  if (props.userInput) {
-    content = content.replace(/\{\{user_input\}\}/g, props.userInput)
-  }
-
-  const now = new Date()
-  const date = now.toISOString().split('T')[0]
-  const datetime = now.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false
-  }).replace(/\//g, '-')
-  content = content.replace(/\{\{date\}\}/g, date)
-  content = content.replace(/\{\{datetime\}\}/g, datetime)
-
-  prompt.useCount += 1
-  prompt.lastUsedAt = new Date().toISOString()
-  savePrompts()
-
-  useHistory.value.unshift({
-    timestamp: new Date().toISOString(),
-    context: `使用了 "${prompt.name}"`
-  })
-
-  emit('apply-prompt', prompt, props.userInput)
-  ElMessage.success('Prompt 已应用到输入框')
+  applyPrompt(prompt)
 }
 
 const handleContentChange = (): void => {
   if (selectedPrompt.value) {
-    selectedPrompt.value.updatedAt = new Date().toISOString()
-    savePrompts()
+    markPromptUsed(selectedPrompt.value)
   }
-}
-
-const handleCategoryChange = (value: string): void => {
-  formData.value.category = value
 }
 
 const handleCreateCategory = (): void => {
-  categoryFormData.value.name = ''
   categoryDialogVisible.value = true
 }
 
-const handleSaveCategory = async(): Promise<void> => {
-  if (!categoryFormRef.value) return
+const handleCategorySaved = (newCategory: string): void => {
+  if (!createCategory(newCategory)) return
 
-  await categoryFormRef.value.validate((valid) => {
-    if (valid) {
-      const newCategory = categoryFormData.value.name.trim()
-
-      if (categories.value.includes(newCategory)) {
-        ElMessage.warning('该分类已存在')
-        return
-      }
-
-      categories.value.push(newCategory)
-      categories.value.sort()
-      saveCategories()
-
-      categoryDialogVisible.value = false
-
-      isEditMode.value = false
-      formData.value = {
-        id: '',
-        name: '',
-        content: '',
-        category: newCategory,
-        description: ''
-      }
-      editDialogVisible.value = true
-      selectedCategory.value = newCategory
-      ElMessage.success('分类创建成功，请创建第一个 prompt')
-    }
-  })
+  editPrompt.value = null
+  editDefaultCategory.value = newCategory
+  editDialogVisible.value = true
+  selectedCategory.value = newCategory
+  ElMessage.success('分类创建成功，请创建第一个 prompt')
 }
 
 const handleDeleteCategory = async(): Promise<void> => {
-  if (selectedCategory.value === 'all' || selectedCategory.value === 'favorite') {
-    return
-  }
-
-  const categoryToDelete = selectedCategory.value
-  const promptsInCategory = prompts.value.filter((p) => p.category === categoryToDelete)
-
-  if (promptsInCategory.length === 0) {
-    const categoryIndex = categories.value.indexOf(categoryToDelete)
-    if (categoryIndex !== -1) {
-      categories.value.splice(categoryIndex, 1)
-      saveCategories()
-    }
-    selectedCategory.value = 'all'
-    ElMessage.success('分类已删除')
-    return
-  }
-
-  if (promptsInCategory.length === 1) {
-    const prompt = promptsInCategory[0]
-    const index = prompts.value.findIndex((p) => p.id === prompt.id)
-    if (index !== -1) {
-      prompts.value.splice(index, 1)
-      savePrompts()
-    }
-    const categoryIndex = categories.value.indexOf(categoryToDelete)
-    if (categoryIndex !== -1) {
-      categories.value.splice(categoryIndex, 1)
-      saveCategories()
-    }
-    selectedCategory.value = 'all'
-    if (selectedPromptId.value === prompt.id) {
-      selectedPromptId.value = null
-    }
-    ElMessage.success('分类及其包含的 prompt 已删除')
-  } else {
-    try {
-      await ElMessageBox.confirm(
-        `该分类下有 ${promptsInCategory.length} 个 prompt，确定要删除分类及其包含的所有 prompt 吗？`,
-        '确认删除',
-        {
-          confirmButtonText: '确定',
-          cancelButtonText: '取消',
-          type: 'warning'
-        }
-      )
-
-      const promptIdsToDelete = promptsInCategory.map((p) => p.id)
-      prompts.value = prompts.value.filter((p) => !promptIdsToDelete.includes(p.id))
-      savePrompts()
-      const categoryIndex = categories.value.indexOf(categoryToDelete)
-      if (categoryIndex !== -1) {
-        categories.value.splice(categoryIndex, 1)
-        saveCategories()
-      }
-      selectedCategory.value = 'all'
-      if (selectedPromptId.value && promptIdsToDelete.includes(selectedPromptId.value)) {
-        selectedPromptId.value = null
-      }
-      ElMessage.success('分类及其包含的所有 prompt 已删除')
-    } catch (error) {
-      if (error !== 'cancel') {
-        console.error('删除分类失败:', error)
-        ElMessage.error('删除分类失败')
-      }
-    }
-  }
-}
-
-const toggleFavorite = (prompt: Prompt): void => {
-  prompt.isFavorite = !prompt.isFavorite
-  savePrompts()
-}
-
-const insertVariable = (variableName: string): void => {
-  if (!contentTextareaRef.value) return
-
-  const textarea = contentTextareaRef.value.textarea as HTMLTextAreaElement
-  if (!textarea) return
-
-  const start = textarea.selectionStart
-  const end = textarea.selectionEnd
-  const text = formData.value.content
-  const before = text.substring(0, start)
-  const after = text.substring(end)
-  formData.value.content = `${before}${variableName}${after}`
-
-  nextTick(() => {
-    textarea.focus()
-    textarea.selectionStart = start + variableName.length
-    textarea.selectionEnd = start + variableName.length
-  })
+  await deleteCategory()
 }
 
 const handleExport = (): void => {
-  try {
-    const data = JSON.stringify({
-      prompts: prompts.value,
-      categories: categories.value
-    }, null, 2)
-    const blob = new Blob([data], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `prompts-${new Date().toISOString().split('T')[0]}.json`
-    a.click()
-    URL.revokeObjectURL(url)
-    ElMessage.success('导出成功')
-  } catch (error) {
-    console.error('导出失败:', error)
-    ElMessage.error('导出失败')
-  }
+  exportPrompts()
 }
 
 const handleImport = (): void => {
@@ -938,54 +407,9 @@ const handleFileImport = (event: Event): void => {
     reader.onload = (e) => {
       try {
         const importedData = JSON.parse(e.target?.result as string)
-
-        if (Array.isArray(importedData)) {
-          ElMessageBox.confirm(
-            `确定要导入 ${importedData.length} 个 prompts 吗？这将覆盖现有的 prompts。`,
-            '确认导入',
-            {
-              confirmButtonText: '确定',
-              cancelButtonText: '取消',
-              type: 'warning'
-            }
-          ).then(() => {
-            prompts.value = importedData
-            const categorySet = new Set(prompts.value.map((p) => p.category))
-            categories.value = Array.from(categorySet).sort()
-            savePrompts()
-            saveCategories()
-            ElMessage.success('导入成功')
-          }).catch(() => {
-            ElMessage.info('已取消导入')
-          })
-        } else if (importedData.prompts && Array.isArray(importedData.prompts)) {
-          ElMessageBox.confirm(
-            `确定要导入 ${importedData.prompts.length} 个 prompts 吗？这将覆盖现有的 prompts。`,
-            '确认导入',
-            {
-              confirmButtonText: '确定',
-              cancelButtonText: '取消',
-              type: 'warning'
-            }
-          ).then(() => {
-            prompts.value = importedData.prompts
-            if (importedData.categories && Array.isArray(importedData.categories)) {
-              categories.value = importedData.categories
-            } else {
-              const categorySet = new Set(prompts.value.map((p) => p.category))
-              categories.value = Array.from(categorySet).sort()
-            }
-            savePrompts()
-            saveCategories()
-            ElMessage.success('导入成功')
-          }).catch(() => {
-            ElMessage.info('已取消导入')
-          })
-        } else {
-          ElMessage.error('导入文件格式错误')
-        }
+        importPrompts(importedData)
       } catch (error) {
-        console.error('导入失败:', error)
+        logger.error('导入失败:', error)
         ElMessage.error('导入失败，文件格式错误')
       }
     }
@@ -998,63 +422,15 @@ const handleFileImport = (event: Event): void => {
 }
 
 const handleResetToDefault = async(): Promise<void> => {
-  try {
-    await ElMessageBox.confirm(
-      '确定要重置为默认模板吗？这将删除所有自定义的 prompts。',
-      '确认重置',
-      {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning'
-      }
-    )
-
-    prompts.value = [...defaultPrompts]
-    const categorySet = new Set(prompts.value.map((p) => p.category))
-    categories.value = Array.from(categorySet).sort()
-    savePrompts()
-    saveCategories()
-    selectedPromptId.value = null
-    ElMessage.success('重置成功')
-  } catch (error) {
-    if (error !== 'cancel') {
-      console.error('重置失败:', error)
-      ElMessage.error('重置失败')
-    }
-  }
+  await resetToDefault()
 }
 
 const handleShare = (prompt: Prompt): void => {
-  const shareData = {
-    name: prompt.name,
-    content: prompt.content,
-    category: prompt.category,
-    description: prompt.description
-  }
-
-  const shareText = JSON.stringify(shareData, null, 2)
-
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(shareText).then(() => {
-      ElMessage.success('Prompt 已复制到剪贴板')
-    }).catch(() => {
-      ElMessage.error('复制失败')
-    })
-  } else {
-    const textarea = document.createElement('textarea')
-    textarea.value = shareText
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
-    ElMessage.success('Prompt 已复制到剪贴板')
-  }
+  sharePrompt(prompt)
 }
 
-let draggedPrompt: Prompt | null = null
-
 const handleDragStart = (event: DragEvent, prompt: Prompt): void => {
-  draggedPrompt = prompt
+  draggedPrompt.value = prompt
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
   }
@@ -1070,23 +446,11 @@ const handleDragOver = (event: DragEvent): void => {
 const handleDrop = (event: DragEvent, targetPrompt: Prompt): void => {
   event.preventDefault()
 
-  if (draggedPrompt && draggedPrompt.id !== targetPrompt.id) {
-    const draggedIndex = prompts.value.findIndex((p) => p.id === draggedPrompt!.id)
-    const targetIndex = prompts.value.findIndex((p) => p.id === targetPrompt.id)
-
-    if (draggedIndex !== -1 && targetIndex !== -1) {
-      const [removed] = prompts.value.splice(draggedIndex, 1)
-      prompts.value.splice(targetIndex, 0, removed)
-
-      prompts.value.forEach((p, index) => {
-        p.order = index
-      })
-
-      savePrompts()
-    }
+  if (draggedPrompt.value && draggedPrompt.value.id !== targetPrompt.id) {
+    reorderPrompts(draggedPrompt.value.id, targetPrompt.id)
   }
 
-  draggedPrompt = null
+  draggedPrompt.value = null
 }
 
 onMounted(() => {
@@ -1309,22 +673,6 @@ watch(() => props.modelValue, (newVal) => {
   align-items: center;
   justify-content: center;
   height: 100%;
-}
-
-.variables-hint p {
-  margin: 0 0 8px 0;
-  color: var(--el-text-color-secondary);
-}
-
-.variables-hint .variable-hint-tag {
-  margin: 4px;
-  cursor: pointer;
-  transition: all 0.3s;
-}
-
-.variables-hint .variable-hint-tag:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
 .dialog-footer {

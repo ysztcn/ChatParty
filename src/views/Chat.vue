@@ -16,7 +16,7 @@
 
       <!-- AI卡片网格：单屏 grid / 多屏绝对定位，共用同一批卡片避免切换时重建 -->
       <div
-        :class="isMultiScreen ? 'cards-grid-multi' : 'cards-grid'"
+        :class="[isMultiScreen ? 'cards-grid-multi' : 'cards-grid', { 'has-maximized': hasMaximizedCard }]"
         :style="isMultiScreen ? undefined : gridStyle"
       >
         <div
@@ -229,6 +229,14 @@ const gridStyle = computed<CSSProperties>(() => {
  */
 const isMultiScreen = computed(() => layoutStore.isMultiScreenFullScreen)
 
+/**
+ * 多屏全屏时是否存在已最大化的卡片
+ * 用于抬高卡片层，避免最大化卡片被顶栏、输入区与状态栏遮挡
+ */
+const hasMaximizedCard = computed(() => visibleProviders.value.some(
+  (provider) => layoutStore.cardConfigs[provider.id]?.isMaximized === true
+))
+
 // 输入区域引用
 const inputSectionRef = ref<HTMLElement | null>(null)
 
@@ -390,25 +398,19 @@ onMounted(() => {
 
   // 立即加载布局配置，不要等待
   const initializeLayout = () => {
-    console.log('开始初始化布局...')
     const providerIds = providers.value.map((p) => p.id)
 
     // 先加载保存的布局配置
     layoutStore.loadLayoutConfig()
-    console.log('布局配置加载完成，当前网格设置:', layoutStore.gridSettings)
 
     // 清空现有卡片配置，强制重新初始化所有provider的配置
-    console.log('清空现有卡片配置')
-    // @ts-ignore - 直接访问cardConfigs以清空它
-    layoutStore.cardConfigs = {}
+    layoutStore.resetCardConfigs()
 
     // 重新初始化所有卡片配置
-    console.log('重新初始化所有卡片配置:', providerIds)
     layoutStore.initializeCardConfigs(providerIds)
 
     // 重新计算布局，确保所有卡片正确显示
     layoutStore.recalculateLayout()
-    console.log('布局重新计算完成')
   }
 
   // 立即执行布局初始化
@@ -491,6 +493,21 @@ onUnmounted(() => {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
+}
+
+/*
+ * 有卡片最大化时抬高整个多屏网格层：
+ * .cards-grid-multi 是 position: fixed，会形成独立的层叠上下文，
+ * 内部卡片的 z-index 无法越过外部的顶栏（200）与输入区（150）。
+ * 容器本身不接收指针事件，只让卡片槽位接收，保证未遮挡的顶栏与输入区仍可点击。
+ */
+.cards-grid-multi.has-maximized {
+  z-index: 300;
+  pointer-events: none;
+}
+
+.cards-grid-multi.has-maximized .card-slot {
+  pointer-events: auto;
 }
 
 .card-slot {

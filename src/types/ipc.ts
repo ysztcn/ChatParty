@@ -76,29 +76,6 @@ export enum IPCChannel {
 }
 
 /**
- * IPC请求接口
- */
-export interface IPCRequest<T = any> {
-  id: string
-  channel: IPCChannel
-  data?: T
-  timestamp: Date
-  source: 'main' | 'renderer'
-}
-
-/**
- * IPC响应接口
- */
-export interface IPCResponse<T = any> {
-  id: string
-  channel: IPCChannel
-  success: boolean
-  data?: T
-  error?: string
-  timestamp: Date
-}
-
-/**
  * 消息发送请求
  */
 export interface MessageSendRequest {
@@ -154,7 +131,7 @@ export interface WebViewExecuteScriptRequest {
  * WebView脚本执行响应
  */
 export interface WebViewExecuteScriptResponse {
-  result: any
+  result: unknown
   error?: string
 }
 
@@ -191,7 +168,7 @@ export interface StorageResponse {
 export interface PluginRequest {
   pluginId: string
   action: 'load' | 'unload' | 'enable' | 'disable'
-  config?: any
+  config?: unknown
 }
 
 /**
@@ -212,7 +189,7 @@ export interface PluginListResponse {
  */
 export interface SettingsRequest {
   key?: string
-  value?: any
+  value?: unknown
   section?: string
 }
 
@@ -220,7 +197,7 @@ export interface SettingsRequest {
  * 设置操作响应
  */
 export interface SettingsResponse {
-  settings?: any
+  settings?: Record<string, unknown>
   success: boolean
   error?: string
 }
@@ -233,7 +210,7 @@ export interface ErrorReportRequest {
     type: string
     message: string
     stack?: string
-    context?: any
+    context?: unknown
   }
   userAgent: string
   timestamp: Date
@@ -310,18 +287,18 @@ export interface AIStatusChangeEvent {
  * IPC处理器接口
  */
 export interface IPCHandler {
-  handle<TRequest = any, TResponse = any>(
+  handle<TRequest = unknown, TResponse = unknown>(
     channel: IPCChannel,
     handler: (request: TRequest) => Promise<TResponse> | TResponse
   ): void
 
-  invoke<TRequest = any, TResponse = any>(channel: IPCChannel, data?: TRequest): Promise<TResponse>
+  invoke<TRequest = unknown, TResponse = unknown>(channel: IPCChannel, data?: TRequest): Promise<TResponse>
 
-  send<T = any>(channel: IPCChannel, data?: T): void
+  send<T = unknown>(channel: IPCChannel, data?: T): void
 
-  on<T = any>(channel: IPCChannel, listener: (data: T) => void): void
+  on<T = unknown>(channel: IPCChannel, listener: (data: T) => void): void
 
-  off(channel: IPCChannel, listener?: Function): void
+  off(channel: IPCChannel, listener?: (...args: unknown[]) => void): void
 }
 
 /**
@@ -432,4 +409,110 @@ export interface DisplayLayout {
     width: number
     height: number
   }>
+}
+
+export interface SystemInfo {
+  platform: string
+  nodeVersion: string
+  electronVersion: string
+}
+
+export interface AppOperationResponse {
+  success: boolean
+  error?: string
+}
+
+export interface AppReadyResponse {
+  success: boolean
+  version: string
+}
+
+export interface WebViewSetProxyRequest {
+  webviewId: string
+  proxyRules: string
+  enabled: boolean
+}
+
+export interface WebViewInsertCSSRequest {
+  webviewId: string
+  css: string
+}
+
+export interface WebViewDestroyRequest {
+  webviewId: string
+}
+
+export interface WebViewNavigateRequest {
+  webviewId: string
+  url: string
+}
+
+/**
+ * preload 暴露给渲染进程的完整 API
+ */
+export interface ElectronAPI {
+  getAppVersion(): Promise<string>
+  getSystemInfo(): Promise<SystemInfo>
+  minimizeWindow(): Promise<void>
+  closeWindow(): Promise<void>
+  maximizeWindow(): Promise<void>
+  unmaximizeWindow(): Promise<void>
+  isMaximized(): Promise<boolean>
+  toggleFullScreen(): Promise<void>
+
+  sendMessageToWebView(webviewId: string, message: string): Promise<boolean>
+  refreshWebView(webviewId: string): Promise<void>
+  refreshAllWebViews(): Promise<void>
+  loadWebView(data: WebViewNavigateRequest): Promise<void>
+  openDevTools(webviewId: string): Promise<void>
+  openExternal(url: string): Promise<void>
+
+  appReady(): Promise<AppReadyResponse>
+  appQuit(): Promise<AppOperationResponse>
+  appMinimize(): Promise<AppOperationResponse>
+  appMaximize(): Promise<AppOperationResponse>
+  appRestore(): Promise<AppOperationResponse>
+
+  sendMessage(data: MessageSendRequest): Promise<MessageSendResponse>
+  sendMessageAll(data: MessageSendRequest): Promise<MessageSendResponse>
+
+  createWebView(data: WebViewCreateRequest): Promise<WebViewCreateResponse>
+  destroyWebView(data: WebViewDestroyRequest): Promise<AppOperationResponse>
+  reloadWebView(data: WebViewDestroyRequest): Promise<AppOperationResponse>
+  navigateWebView(data: WebViewNavigateRequest): Promise<AppOperationResponse>
+  executeScript(data: WebViewExecuteScriptRequest): Promise<WebViewExecuteScriptResponse>
+  executeScriptInWebView(webviewId: string, script: string): Promise<WebViewExecuteScriptResponse>
+  insertCSS(data: WebViewInsertCSSRequest): Promise<AppOperationResponse>
+  setProxy(data: WebViewSetProxyRequest): Promise<AppOperationResponse>
+
+  clearSession(data: { providerId: string }): Promise<{ success: boolean }>
+  checkSession(data: { providerId: string }): Promise<SessionCheckResponse>
+
+  getStorage(data: StorageRequest): Promise<StorageResponse>
+  setStorage(data: StorageRequest): Promise<StorageResponse>
+  deleteStorage(data: StorageRequest): Promise<StorageResponse>
+  clearStorage(data: { namespace?: string }): Promise<StorageResponse>
+
+  getSettings(data: SettingsRequest): Promise<SettingsResponse>
+  setSettings(data: SettingsRequest): Promise<SettingsResponse>
+  resetSettings(data: { section?: string }): Promise<SettingsResponse>
+  getPerformanceMetrics(): Promise<PerformanceMetricsResponse>
+
+  startAIStatusMonitoring(data: AIStatusStartMonitoringRequest): Promise<AIStatusStartMonitoringResponse>
+  stopAIStatusMonitoring(data: { providerId: string }): Promise<AppOperationResponse>
+  onAIStatusChange(callback: (data: AIStatusChangeEvent) => void): () => void
+
+  getPreloadPath(preloadName: string): Promise<string>
+
+  openFileDialog(data?: FileOpenDialogRequest): Promise<FileOpenDialogResponse>
+  readFile(data: FileReadRequest): Promise<FileReadResponse>
+  uploadFileToWebView(data: FileUploadToWebViewRequest): Promise<FileUploadToWebViewResponse>
+
+  getDisplayLayout(): Promise<DisplayLayout>
+  onDisplayLayoutChanged(callback: (data: DisplayLayout) => void): () => void
+
+  reportError(data: ErrorReportRequest): void
+  removeListener(channel: string, callback: (...args: unknown[]) => void): void
+  removeAllListeners(channel: string): void
+  send(channel: string, data?: unknown): void
 }

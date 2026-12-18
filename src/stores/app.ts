@@ -1,3 +1,4 @@
+import { logger } from '../utils/logger'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { UserPreferences, LayoutConfig } from '../types'
@@ -70,7 +71,7 @@ export const useAppStore = defineStore('app', () => {
 
       isInitialized.value = true
     } catch (error) {
-      console.error('Failed to initialize app:', error)
+      logger.error('Failed to initialize app:', error)
     }
   }
 
@@ -84,7 +85,7 @@ export const useAppStore = defineStore('app', () => {
         userPreferences.value = { ...userPreferences.value, ...saved }
       }
     } catch (error) {
-      console.error('Failed to load user preferences:', error)
+      logger.error('Failed to load user preferences:', error)
     }
   }
 
@@ -95,7 +96,7 @@ export const useAppStore = defineStore('app', () => {
     try {
       setConfigValue('userPreferences', userPreferences.value)
     } catch (error) {
-      console.error('Failed to save user preferences:', error)
+      logger.error('Failed to save user preferences:', error)
     }
   }
 
@@ -109,7 +110,7 @@ export const useAppStore = defineStore('app', () => {
         layoutConfig.value = { ...layoutConfig.value, ...saved }
       }
     } catch (error) {
-      console.error('Failed to load layout config:', error)
+      logger.error('Failed to load layout config:', error)
     }
   }
 
@@ -120,7 +121,7 @@ export const useAppStore = defineStore('app', () => {
     try {
       setConfigValue('layoutConfig', layoutConfig.value)
     } catch (error) {
-      console.error('Failed to save layout config:', error)
+      logger.error('Failed to save layout config:', error)
     }
   }
 

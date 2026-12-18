@@ -6,10 +6,12 @@
  * @version 1.0
  */
 
+import { logger } from '../utils/logger'
 import type { AIProvider } from '../types'
 import type { AIResponse, SummaryOptions } from '../types/summary'
-import { getLastMessageScript } from '../utils/GetLLMLastMessage'
+import { webViewClient } from './webview/WebViewClient'
 import { generateSummaryPrompt } from '../utils/SummaryPrompts'
+import { resolveOriginalProviderId } from '../providers/registry'
 import { useSummaryStore } from '../stores/summary'
 import { ElMessage } from 'element-plus'
 
@@ -59,12 +61,9 @@ export class SummaryService {
     const responses: AIResponse[] = []
     let successCount = 0
 
-    console.log(`开始收集 ${providers.length} 个AI的回答`)
-
     // 并发收集所有AI的回答
     const collectPromises = providers.map(async(provider, _index) => {
       try {
-        console.log(`正在收集 ${provider.name} 的回答...`)
         const content = await this.fetchResponseFromProvider(provider)
 
         const response: AIResponse = {
@@ -81,11 +80,10 @@ export class SummaryService {
         // 更新进度
         summaryStore.setCollectingStatus(successCount, providers.length, response)
 
-        console.log(`成功收集 ${provider.name} 的回答`)
         return response
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : '获取失败'
-        console.error(`收集 ${provider.name} 的回答失败:`, errorMessage)
+        logger.error(`收集 ${provider.name} 的回答失败:`, errorMessage)
 
         const response: AIResponse = {
           providerId: provider.id,
@@ -119,8 +117,6 @@ export class SummaryService {
 
     const successResponses = sortedResponses.filter((r) => r.success && typeof r.content === 'string' && r.content.trim())
 
-    console.log(`收集完成: ${successResponses.length}/${providers.length} 个AI回答成功`)
-
     if (successResponses.length === 0) {
       return {
         success: false,
@@ -141,14 +137,7 @@ export class SummaryService {
    * @returns 回答内容
    */
   private async fetchResponseFromProvider(provider: AIProvider): Promise<string> {
-    if (!window.electronAPI) {
-      throw new Error('Electron API 不可用')
-    }
-
-    // 获取执行脚本
-    const script = getLastMessageScript(provider.id)
-
-    if (!script) {
+    if (!webViewClient.supportsLastMessage(provider.id)) {
       throw new Error(`暂不支持获取 ${provider.name} 的回答`)
     }
 
@@ -158,26 +147,14 @@ export class SummaryService {
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
-        // 执行脚本获取回答
-        const result = await Promise.race([
-          window.electronAPI.executeScriptInWebView(provider.webviewId, script),
-          new Promise<never>((_resolve, reject) => {
-            setTimeout(() => reject(new Error('获取回答超时')), 10000)
-          })
-        ])
-
-        if (typeof result === 'string') {
-          return result
+        const content = await webViewClient.getLastMessage(provider, 10000)
+        if (!content.trim()) {
+          throw new Error('获取到的回答为空')
         }
-
-        if (result && typeof result.result === 'string') {
-          return result.result
-        }
-
-        throw new Error('获取到的回答为空')
+        return content
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error))
-        console.warn(`获取 ${provider.name} 回答失败 (尝试 ${attempt + 1}/${maxRetries}):`, lastError.message)
+        logger.warn(`获取 ${provider.name} 回答失败 (尝试 ${attempt + 1}/${maxRetries}):`, lastError.message)
 
         if (attempt < maxRetries - 1) {
           // 等待后重试
@@ -196,32 +173,7 @@ export class SummaryService {
    * @returns 是否准备好
    */
   private async waitForWebViewReady(webviewId: string, timeout: number = 10000): Promise<boolean> {
-    console.log(`等待WebView ${webviewId} 准备好...`)
-    const startTime = Date.now()
-    const checkInterval = 1000 // 每1秒检查一次
-
-    while (Date.now() - startTime < timeout) {
-      try {
-        // 尝试执行一个简单的脚本检查WebView是否可用
-        if (window.electronAPI) {
-          const result = await window.electronAPI.executeScriptInWebView(webviewId, '(() => { return document.readyState })()')
-          console.log(`WebView ${webviewId} 状态: ${result}`)
-          if (result) {
-            console.log(`WebView ${webviewId} 已准备好`)
-            return true
-          }
-        }
-      } catch (error) {
-        // WebView还未准备好，继续等待
-        console.log(`WebView ${webviewId} 还未准备好，继续等待...`)
-      }
-
-      // 等待一段时间后再次检查
-      await this.delay(checkInterval)
-    }
-
-    console.error(`等待WebView ${webviewId} 超时`)
-    return false
+    return webViewClient.waitForPageReady(webviewId, timeout)
   }
 
   /**
@@ -236,8 +188,6 @@ export class SummaryService {
     prompt: string,
     summaryWebviewId?: string
   ): Promise<SendMessageResult> {
-    console.log(`正在发送总结请求到 ${summaryProvider.name}...`)
-
     if (!window.electronAPI) {
       return {
         success: false,
@@ -264,9 +214,14 @@ export class SummaryService {
       await this.delay(2000)
 
       // 发送消息到指定的AI
-      await window.electronAPI.sendMessageToWebView(targetWebviewId, prompt)
-
-      console.log(`总结请求已发送到 ${summaryProvider.name} (WebView: ${targetWebviewId})`)
+      const sent = await webViewClient.sendMessage(targetWebviewId, prompt, 30000)
+      if (!sent) {
+        return {
+          success: false,
+          messageId: '',
+          error: '未找到输入框或发送按钮'
+        }
+      }
 
       return {
         success: true,
@@ -274,7 +229,7 @@ export class SummaryService {
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : '发送失败'
-      console.error(`发送总结请求到 ${summaryProvider.name} 失败:`, errorMessage)
+      logger.error(`发送总结请求到 ${summaryProvider.name} 失败:`, errorMessage)
 
       return {
         success: false,
@@ -300,9 +255,7 @@ export class SummaryService {
     }
 
     // 解析总结模型ID（可能是 summary-{providerId} 格式）
-    const originalProviderId = options.summaryProviderId.startsWith('summary-')
-      ? options.summaryProviderId.substring(8)
-      : options.summaryProviderId
+    const originalProviderId = resolveOriginalProviderId(options.summaryProviderId)
 
     // 获取执行总结的AI提供商
     const summaryProvider = providers.find((p) => p.id === originalProviderId)
@@ -325,11 +278,9 @@ export class SummaryService {
       this.abortController = new AbortController()
 
       // 步骤1: 收集各AI回答
-      console.log('步骤1: 收集各AI回答')
       const collectResult = await this.collectResponses(targetProviders)
 
       if (this.abortController.signal.aborted) {
-        console.log('总结已被取消')
         return false
       }
 
@@ -340,7 +291,6 @@ export class SummaryService {
       }
 
       // 步骤2: 生成提示词
-      console.log('步骤2: 生成提示词')
       const prompt = generateSummaryPrompt(
         options.originalQuery,
         collectResult.responses,
@@ -352,18 +302,15 @@ export class SummaryService {
 
       // 步骤4: 发送总结请求（使用独立的summary-{providerId} webview）
       // 异步发送，不等待结果，让用户可以立即进行下一次总结
-      console.log('步骤4: 异步发送总结请求')
       const summaryWebviewId = `webview-${options.summaryProviderId}`
       // 使用Promise.allSettled不等待结果
       Promise.allSettled([
         this.sendSummaryRequest(summaryProvider, prompt, summaryWebviewId)
       ]).then(([result]) => {
         if (result.status === 'rejected') {
-          console.error('发送总结请求失败:', result.reason)
+          logger.error('发送总结请求失败:', result.reason)
         } else if (result.value && !result.value.success) {
-          console.error('发送总结请求失败:', result.value.error)
-        } else {
-          console.log('总结请求发送成功')
+          logger.error('发送总结请求失败:', result.value.error)
         }
       })
 
@@ -375,7 +322,7 @@ export class SummaryService {
       return true
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : '总结过程发生错误'
-      console.error('总结流程失败:', errorMessage)
+      logger.error('总结流程失败:', errorMessage)
       summaryStore.setErrorStatus(errorMessage)
       ElMessage.error(errorMessage)
       return false
@@ -389,7 +336,6 @@ export class SummaryService {
     if (this.abortController) {
       this.abortController.abort()
       this.abortController = null
-      console.log('总结操作已取消')
     }
   }
 

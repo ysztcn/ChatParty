@@ -218,24 +218,20 @@ export class WindowManager extends EventEmitter {
 
   /**
    * 切换全屏状态
+   * 正常 → 单屏最大化（约束到工作区，保留系统任务栏）→ 多屏全屏 → 正常
    */
   toggleFullScreen(id: string): boolean {
     const window = this.getWindow(id)
     if (!window) return false
 
-    // 校正状态：单屏全屏被外部退出（如按 Esc）时回到正常
-    if (this.fullScreenState === 1 && !window.isFullScreen()) {
-      this.fullScreenState = 0
-    }
-
     if (this.fullScreenState === 0) {
-      // 正常 → 单屏全屏
+      // 正常 → 单屏最大化：用工作区边界，避免像 setFullScreen 那样盖住系统任务栏
       this.normalBounds = window.getBounds()
-      window.setFullScreen(true)
+      const { workArea } = screen.getDisplayMatching(window.getBounds())
+      window.setBounds(workArea)
       this.fullScreenState = 1
     } else if (this.fullScreenState === 1) {
-      // 单屏全屏 → 多屏全屏
-      window.setFullScreen(false)
+      // 单屏最大化 → 多屏全屏：铺满所有显示器
       const displays = screen.getAllDisplays()
       let minX = Infinity
       let minY = Infinity

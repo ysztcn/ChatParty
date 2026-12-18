@@ -7,6 +7,7 @@
  */
 
 import type { AIResponse } from '../types/summary'
+import { renderPromptTemplate } from './promptTemplate'
 
 /**
  * 默认总结提示词模板
@@ -65,7 +66,5 @@ export function generateSummaryPrompt(
     .map((r, index) => `### AI ${index + 1}: ${r.providerName}\n${r.content}`)
     .join('\n\n')
 
-  return prompt
-    .replace(/\{originalQuery\}/g, originalQuery)
-    .replace(/\{responses\}/g, formattedResponses)
+  return renderPromptTemplate(prompt, { originalQuery, responses: formattedResponses })
 }

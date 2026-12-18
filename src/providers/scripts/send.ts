@@ -7,6 +7,9 @@
  * @version 1.0
  */
 
+import type { ProviderId } from '../types'
+import { getProviderScript } from './shared'
+
 /**
  * 安全转义字符串，用于JavaScript字符串字面量
  * @param str 要转义的字符串
@@ -33,23 +36,21 @@ function escapeJavaScriptString(str: string): string {
  */
 export function getSendMessageScript(providerId: string, message: string): string {
   const escapedMessage = escapeJavaScriptString(message)
-  const scripts: Record<string, string> = {
+  const scripts: Record<ProviderId, string> = {
     kimi: getKimiScript(escapedMessage),
     grok: getGrokScript(escapedMessage),
     deepseek: getDeepSeekScript(escapedMessage),
     doubao: getDouBaoScript(escapedMessage),
     qwen: getQwenScript(escapedMessage),
-    copilot: getCopilotScript(escapedMessage),
     glm: getGLMScript(escapedMessage),
     yuanbao: getYuanBaoScript(escapedMessage),
-    miromind: getMiromindScript(escapedMessage),
     gemini: getGeminiScript(escapedMessage),
     chatgpt: getChatGPTScript(escapedMessage),
     mimo: getMimoScript(escapedMessage)
   }
 
-  const defaultScript = scripts[providerId] || getGenericScript(escapedMessage)
-  return defaultScript
+  const scriptGenerator = getProviderScript(scripts, providerId)
+  return scriptGenerator || getGenericScript(escapedMessage)
 }
 
 /**
@@ -198,14 +199,31 @@ function getDeepSeekScript(escapedMessage: string): string {
   return `
     (function() {
       // --- Configuration ---
-      const CHAT_INPUT_SELECTOR = 'textarea';
+      const INPUT_SELECTORS = [
+        'textarea',
+        '[contenteditable="true"]',
+        '[contenteditable="plaintext-only"]',
+        '[contenteditable=""]'
+      ];
       const INPUT_SEND_DELAY_MS = 500;
+      const MESSAGE = '${escapedMessage}';
 
       // --- Input Handling ---
+      function isVisible(el) {
+        if (!el || !el.getClientRects) return false;
+        if (el.getClientRects().length === 0) return false;
+        const style = window.getComputedStyle(el);
+        return !(style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0');
+      }
+
       function findChatInput() {
-        const element = document.querySelector(CHAT_INPUT_SELECTOR);
-        if (element && element.tagName === 'TEXTAREA') {
-          return element;
+        for (const selector of INPUT_SELECTORS) {
+          const elements = Array.from(document.querySelectorAll(selector));
+          for (const el of elements) {
+            if (!isVisible(el)) continue;
+            if (el.tagName === 'TEXTAREA') return el;
+            if (el.isContentEditable) return el;
+          }
         }
         return null;
       }
@@ -213,47 +231,87 @@ function getDeepSeekScript(escapedMessage: string): string {
       const inputElement = findChatInput();
 
       if (!inputElement) {
-        console.error("[Input] Chat input TEXTAREA element not found using selector:", CHAT_INPUT_SELECTOR);
+        console.error("[Input] Chat input element not found");
         return false;
       }
 
       try {
         inputElement.focus();
-        console.log("[Input] Focused the textarea element.");
 
-        const newValue = '${escapedMessage}';
-
-        // 使用更可靠的方式设置input值
-        try {
-          const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-            window.HTMLTextAreaElement.prototype, 'value'
-          ).set;
-          if (nativeInputValueSetter) {
-            nativeInputValueSetter.call(inputElement, newValue);
-            console.log("Successfully set input value using native setter:", newValue);
+        if (inputElement.tagName === 'TEXTAREA') {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+          if (setter) {
+            setter.call(inputElement, MESSAGE);
           } else {
-            inputElement.value = newValue;
-            console.warn("Native value setter not available. Set input value using direct assignment as a fallback.");
+            inputElement.value = MESSAGE;
           }
-        } catch (e) {
-          console.error("Error setting input value using native setter or direct assignment:", e);
-          if (inputElement.value !== newValue) {
-            inputElement.value = newValue;
-            console.warn("Forced input value setting after error.");
+          inputElement.dispatchEvent(new Event('input', { bubbles: true, cancelable: false }));
+          inputElement.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          inputElement.textContent = '';
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(inputElement);
+          selection.removeAllRanges();
+          selection.addRange(range);
+
+          let inserted = false;
+          try {
+            inserted = document.execCommand('insertText', false, MESSAGE);
+          } catch (e) {
+            inserted = false;
+          }
+          if (!inserted) {
+            try {
+              const dt = new DataTransfer();
+              dt.setData('text/plain', MESSAGE);
+              const pasteEvent = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+              inserted = !inputElement.dispatchEvent(pasteEvent);
+            } catch (e) {
+              inserted = false;
+            }
+          }
+          if (!inserted) {
+            inputElement.textContent = MESSAGE;
+          }
+          try {
+            inputElement.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: MESSAGE }));
+          } catch (e) {}
+          try {
+            inputElement.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: MESSAGE }));
+          } catch (e) {
+            inputElement.dispatchEvent(new Event('input', { bubbles: true }));
           }
         }
 
-        // 触发input事件
-        const inputEvent = new Event('input', {
-          bubbles: true,
-          cancelable: false,
-        });
-
-        inputElement.dispatchEvent(inputEvent);
-        console.log("Simulated 'input' event dispatched.");
-
-        // 延迟后发送Enter键事件
+        // 延迟后优先点击可用的发送按钮，找不到时回退 Enter 键
         setTimeout(() => {
+          const sendSelectors = [
+            '[aria-label="发送"]',
+            '[aria-label*="发送"]',
+            '[aria-label*="Send"]',
+            '[aria-label*="send"]',
+            '[data-testid*="send"]',
+            '[data-testid*="Send"]',
+            'button[type="submit"]'
+          ];
+          let sendButton = null;
+          for (const selector of sendSelectors) {
+            const candidates = Array.from(document.querySelectorAll(selector));
+            for (const candidate of candidates) {
+              if (!isVisible(candidate)) continue;
+              if (candidate.disabled || candidate.getAttribute('aria-disabled') === 'true') continue;
+              sendButton = candidate;
+              break;
+            }
+            if (sendButton) break;
+          }
+          if (sendButton) {
+            sendButton.click();
+            console.log("[Input] Clicked send button after delay.");
+            return;
+          }
+
           const enterEvent = new KeyboardEvent('keydown', {
             bubbles: true,
             cancelable: true,
@@ -262,7 +320,6 @@ function getDeepSeekScript(escapedMessage: string): string {
             keyCode: 13,
             which: 13,
           });
-
           const dispatched = inputElement.dispatchEvent(enterEvent);
           console.log("[Input] Dispatched 'keydown' (Enter) after delay. Event cancellation status: " + !dispatched + '.');
         }, INPUT_SEND_DELAY_MS);
@@ -615,163 +672,6 @@ function getQwenScript(escapedMessage: string): string {
 }
 
 /**
- * Copilot发送脚本
- * 兼容 textarea 与 contenteditable 两类输入框，穿透 open shadow root，仅匹配可见元素
- */
-function getCopilotScript(escapedMessage: string): string {
-  return `
-    (function() {
-      const MESSAGE = '${escapedMessage}';
-      const INPUT_SEND_DELAY_MS = 800;
-
-      function isVisible(el) {
-        if (!el || !el.getClientRects) return false;
-        if (el.getClientRects().length === 0) return false;
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
-        return true;
-      }
-
-      function deepQuery(selector) {
-        const direct = document.querySelector(selector);
-        if (direct) return direct;
-        const all = document.querySelectorAll('*');
-        for (const el of all) {
-          if (el.tagName && el.tagName.indexOf('-') !== -1 && el.shadowRoot) {
-            const found = el.shadowRoot.querySelector(selector);
-            if (found) return found;
-          }
-        }
-        return null;
-      }
-
-      function findChatInput() {
-        const selectors = [
-          'textarea[data-testid="composer-input"]',
-          'textarea#userInput',
-          'textarea[placeholder*="Ask"]',
-          'textarea[placeholder*="Copilot"]',
-          'textarea[placeholder*="Message"]',
-          '#userInput',
-          '[data-testid="composer-input"]',
-          'div[contenteditable="true"][role="textbox"]',
-          '[contenteditable="true"][data-placeholder]',
-          'textarea',
-          '[contenteditable="true"][role="textbox"]'
-        ];
-        for (const sel of selectors) {
-          const el = deepQuery(sel);
-          if (el && isVisible(el)) return el;
-        }
-        return null;
-      }
-
-      function setValue(el) {
-        el.focus();
-        const isTextarea = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
-        if (isTextarea) {
-          try {
-            const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-            const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-            setter.call(el, MESSAGE);
-          } catch (e) {
-            el.value = MESSAGE;
-          }
-          try {
-            el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'insertText', data: MESSAGE }));
-          } catch (e) {
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        } else {
-          el.textContent = '';
-          let inserted = false;
-          try {
-            document.execCommand('selectAll', false, null);
-            document.execCommand('delete', false, null);
-            inserted = document.execCommand('insertText', false, MESSAGE);
-          } catch (e) {
-            inserted = false;
-          }
-          if (!inserted) {
-            el.textContent = MESSAGE;
-            // 仅在 execCommand 失败的兜底路径派发合成 input 事件；
-            // Fluent 编辑器会把带 data 的合成 input 事件当作一次额外插入，导致文本重复
-            try {
-              el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'insertText', data: MESSAGE }));
-            } catch (e) {
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-          }
-        }
-      }
-
-      function findSendButton() {
-        const selectors = [
-          'button[data-testid="submit-button"]',
-          'button[data-testid="send-button"]',
-          'button[aria-label*="Submit"]',
-          'button[aria-label*="Send"]',
-          'button[aria-label*="submit"]',
-          'button[aria-label*="send"]',
-          'button[type="submit"]'
-        ];
-        for (const sel of selectors) {
-          const el = deepQuery(sel);
-          if (el && isVisible(el)) return el;
-        }
-        const buttons = document.querySelectorAll('button');
-        for (const b of buttons) {
-          if (!isVisible(b)) continue;
-          const label = (b.getAttribute('aria-label') || '').toLowerCase();
-          if (label.includes('submit') || label.includes('send') || label.includes('发送') || label.includes('提交')) {
-            return b;
-          }
-        }
-        return null;
-      }
-
-      function send(el) {
-        const btn = findSendButton();
-        if (btn) {
-          try {
-            btn.removeAttribute('disabled');
-            btn.disabled = false;
-            if (btn.getAttribute('aria-disabled') === 'true') btn.setAttribute('aria-disabled', 'false');
-          } catch (e) {}
-          ['mousedown', 'mouseup', 'click'].forEach((type) => {
-            btn.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
-          });
-          return true;
-        }
-        el.focus();
-        ['keydown', 'keypress', 'keyup'].forEach((type) => {
-          el.dispatchEvent(new KeyboardEvent(type, {
-            bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: false
-          }));
-        });
-        return true;
-      }
-
-      const input = findChatInput();
-      if (!input) {
-        console.error('[Copilot] 未找到输入框');
-        return false;
-      }
-
-      try {
-        setValue(input);
-        setTimeout(() => { send(input); }, INPUT_SEND_DELAY_MS);
-        return true;
-      } catch (e) {
-        console.error('[Copilot] 发送失败:', e);
-        return false;
-      }
-    })()
-  `
-}
-
-/**
  * 通用发送脚本（用于未知提供商）
  */
 function getGenericScript(escapedMessage: string): string {
@@ -832,73 +732,15 @@ function getGenericScript(escapedMessage: string): string {
 }
 
 /**
- * Copilot发送脚本
- */
-function getMiromindScript(escapedMessage: string): string {
-  return getDeepSeekScript(escapedMessage)
-}
-
-/**
  * Gemini发送脚本
+ * 同时兼容中英文界面的输入框和发送按钮，以及 contenteditable/textarea 两种输入框
  */
 function getGeminiScript(escapedMessage: string): string {
-  return `
-      (function() {
-      // --- Configuration ---
-      const CHAT_INPUT_SELECTOR = '[data-placeholder="Ask Gemini"]';
-      const SEND_BUTTON_SELECTOR = '[aria-label="Send message"]';
-      const INPUT_SEND_DELAY_MS = 500;
-
-      // --- Input Handling ---
-      function findChatInput() {
-        const element = document.querySelector(CHAT_INPUT_SELECTOR);
-        if (element) {
-          return element;
-        }
-        return null;
-      }
-
-      const inputElement = findChatInput();
-
-      if (!inputElement) {
-        console.error("[Input] Chat input TEXTAREA element not found using selector:", CHAT_INPUT_SELECTOR);
-        return false;
-      }
-
-      try {
-        inputElement.focus();
-        console.log("[Input] Focused the textarea element.");
-
-        const newValue = '${escapedMessage}';
-
-        // 使用更可靠的方式设置input值
-        try {
-          inputElement.innerText = newValue;
-        } catch (e) {
-          console.error("Error setting input value using native setter or direct assignment:", e);
-          if (inputElement.innerText !== newValue) {
-            inputElement.value = newValue;
-            console.warn("Forced input value setting after error.");
-          }
-        }
-
-        // 延迟后发送Enter键事件
-        setTimeout(() => {
-          const sendButton = document.querySelector(SEND_BUTTON_SELECTOR);
-          if (sendButton) {
-            sendButton.click();
-            console.log("Simulated 'click' event on send button.");
-          } else {
-            console.error("[Input] Send button element not found using selector:", SEND_BUTTON_SELECTOR);
-          }
-        }, INPUT_SEND_DELAY_MS);
-        return true;
-      } catch (e) {
-        console.error("[Input] Error during input simulation:", e);
-        return false;
-      }
-    })()
-  `
+  return getChatGPTScript(
+    escapedMessage,
+    '[data-placeholder="Ask Gemini"], [data-placeholder*="Gemini"], rich-textarea [contenteditable="true"], div[contenteditable="true"][role="textbox"]',
+    '[aria-label="Send message"], [aria-label="发送消息"], [data-test-id="send-button"]'
+  )
 }
 
 /**

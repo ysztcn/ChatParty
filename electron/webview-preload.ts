@@ -8,9 +8,8 @@
  * 2. 模拟正常浏览器环境
  * 3. 覆盖Permissions-Policy相关API
  */
+import { logger } from './logger'
 import { contextBridge, ipcRenderer } from 'electron'
-
-console.log('[WebView Preload] Script loaded.')
 
 // 检测是否在Gemini或Google域名
 const isGoogleDomain = () => {
@@ -20,8 +19,6 @@ const isGoogleDomain = () => {
 
 // 针对Google域名的特殊处理
 if (isGoogleDomain()) {
-  console.log('[WebView Preload] Detected Google domain, applying security bypasses')
-
   // 1. 隐藏navigator.webdriver
   Object.defineProperty(navigator, 'webdriver', {
     get: () => false,
@@ -59,7 +56,7 @@ if (isGoogleDomain()) {
       configurable: true
     })
   } catch (e) {
-    console.warn('[WebView Preload] Failed to override Notification:', e)
+    logger.warn('[WebView Preload] Failed to override Notification:', e)
   }
 
   // 5. 修改chrome对象，使其更像真实Chrome
@@ -140,7 +137,7 @@ if (isGoogleDomain()) {
       }
     }
   } catch (e) {
-    console.warn('[WebView Preload] Failed to override featurePolicy:', e)
+    logger.warn('[WebView Preload] Failed to override featurePolicy:', e)
   }
 
   // 7. 修改window.outerWidth/outerHeight，模拟真实窗口
@@ -156,7 +153,7 @@ if (isGoogleDomain()) {
       configurable: true
     })
   } catch (e) {
-    console.warn('[WebView Preload] Failed to override window dimensions:', e)
+    logger.warn('[WebView Preload] Failed to override window dimensions:', e)
   }
 
   // 8. 移除Electron特有的全局变量
@@ -166,8 +163,6 @@ if (isGoogleDomain()) {
   }
   delete electronWindow.ELECTRON_DISABLE_SECURITY_WARNINGS
   delete electronWindow.ELECTRON_ENABLE_SECURITY_WARNINGS
-
-  console.log('[WebView Preload] Security bypasses applied successfully')
 }
 
 contextBridge.exposeInMainWorld('__WEBVIEW_API__', {
@@ -176,7 +171,7 @@ contextBridge.exposeInMainWorld('__WEBVIEW_API__', {
    * @param channel The IPC channel to send the message on.
    * @param data The data to send.
    */
-  sendToHost: (channel: string, data: any) => {
+  sendToHost: (channel: string, data: unknown) => {
     ipcRenderer.send(channel, data)
   }
 })

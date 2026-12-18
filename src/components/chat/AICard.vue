@@ -23,6 +23,9 @@
           :type="statusTagType"
           size="small"
           class="status-tag"
+          :class="{ 'status-tag--clickable': canMaximizeForLogin }"
+          :title="canMaximizeForLogin ? '点击全屏登录' : undefined"
+          @click="handleStatusTagClick"
         >
           {{ statusText }}
         </el-tag>
@@ -91,7 +94,6 @@
         @error="handleWebViewError"
         @login-status-changed="handleLoginStatusChanged"
         @title-changed="handleTitleChanged"
-        @url-changed="handleUrlChanged"
       />
 
       <div
@@ -237,6 +239,7 @@
 </template>
 
 <script setup lang="ts">
+import { logger } from '../../utils/logger'
 import {
   computed, ref, onMounted, nextTick
 } from 'vue'
@@ -256,8 +259,8 @@ import {
 import { ElMessage } from 'element-plus'
 import WebView from '../webview/WebView.vue'
 import type { AIProvider, CardConfig, LoginStatus } from '../../types'
-import { getConfigValue, setConfigValue } from '../../utils/configStorage'
 import { useChatStore, useLayoutStore } from '../../stores'
+import { useCardProxy } from '../../composables/useCardProxy'
 
 // Props
 interface Props {
@@ -287,13 +290,22 @@ const localIsMaximized = ref(false)
 // 如需开启可改为 true（同时建议关闭 recalculateLayout 中的尺寸覆盖）。
 const showResizeHandle = false
 
-// 代理配置
-const proxyConfig = ref({
-  enabled: false,
-  protocol: 'http',
-  address: '127.0.0.1',
-  port: '7897'
-})
+const {
+  proxyConfig,
+  loadProxyConfig,
+  handleProxyToggle,
+  saveProxyConfig
+} = useCardProxy(
+  () => props.provider,
+  {
+    onApplied: () => {
+      webViewRef.value?.refresh()
+    },
+    onSaved: () => {
+      proxyDialogVisible.value = false
+    }
+  }
+)
 
 // 计算属性
 const loginStatus = computed<LoginStatus>(() => {
@@ -313,6 +325,12 @@ const statusText = computed(() => {
   return '未登录'
 })
 
+// 记录是否通过点击「未登录」标签自动全屏，登录成功后自动恢复原布局
+const autoMaximizedForLogin = ref(false)
+
+// 未登录的普通卡片可通过点击状态标签全屏登录（总结卡片无 webview，不参与）
+const canMaximizeForLogin = computed(() => loginStatus.value !== 'logged-in' && !isSummaryCard.value)
+
 const sendingStatus = computed(() => chatStore.sendingStatus[props.provider.id] || 'idle')
 
 const cardStyle = computed(() => {
@@ -326,7 +344,7 @@ const cardStyle = computed(() => {
   const isMaximized = isSummaryCard.value ? localIsMaximized.value : props.config.isMaximized
 
   // 基础样式
-  const baseStyle: Record<string, any> = {
+  const baseStyle: Record<string, string | number> = {
     zIndex: props.config.zIndex,
     transition: 'all 0.3s ease',
     visibility: isHidden ? 'hidden' : 'visible',
@@ -349,7 +367,7 @@ const cardStyle = computed(() => {
     if (isSummaryCard.value) return baseStyle
     const { position, size } = props.config
     const width = typeof size.width === 'number' ? size.width : layoutStore.windowSize.width - 32
-    const height = typeof size.height === 'number' ? size.height : layoutStore.windowSize.height - 120
+    const height = typeof size.height === 'number' ? size.height : layoutStore.windowSize.height - 32
     return {
       ...baseStyle,
       left: `${position.x}px`,
@@ -441,12 +459,10 @@ const getStatusText = (): string => {
  * 切换最小化状态
  */
 const toggleMinimized = (): void => {
-  console.log(`[AICard] toggleMinimized called for ${props.provider.name}, isSummaryCard:`, isSummaryCard.value)
   if (isSummaryCard.value) {
     // 总结卡片使用本地状态
     const newValue = !localIsMinimized.value
     localIsMinimized.value = newValue
-    console.log(`[AICard] 总结卡片 ${props.provider.name} 最小化状态变更为:`, newValue)
   } else {
     // 普通卡片使用 layoutStore
     layoutStore.toggleCardMinimized(props.provider.id)
@@ -460,11 +476,23 @@ const toggleMaximized = (): void => {
   if (isSummaryCard.value) {
     // 总结卡片使用本地状态
     localIsMaximized.value = !localIsMaximized.value
-    console.log(`总结卡片 ${props.provider.name} 最大化状态:`, localIsMaximized.value)
   } else {
     // 普通卡片使用 layoutStore
     layoutStore.toggleCardMaximized(props.provider.id)
   }
+}
+
+/**
+ * 点击登录状态标签：未登录时全屏卡片，让完整登录弹窗（协议勾选、滑块验证码）可见
+ */
+const handleStatusTagClick = (): void => {
+  if (!canMaximizeForLogin.value) return
+
+  const config = layoutStore.cardConfigs[props.provider.id]
+  if (!config || config.isMaximized) return
+
+  layoutStore.maximizeCard(props.provider.id)
+  autoMaximizedForLogin.value = true
 }
 
 /**
@@ -483,7 +511,7 @@ const openDevTools = async(): Promise<void> => {
       ElMessage.error('无法打开控制台：WebView未就绪')
     }
   } catch (error) {
-    console.error(`Failed to open devtools for ${props.provider.name}:`, error)
+    logger.error(`Failed to open devtools for ${props.provider.name}:`, error)
     ElMessage.error(`打开 ${props.provider.name} 控制台失败`)
   }
 }
@@ -499,7 +527,7 @@ const refreshWebView = async(): Promise<void> => {
       ElMessage.success(`${props.provider.name} 已刷新`)
     }
   } catch (error) {
-    console.error(`Failed to refresh ${props.provider.name}:`, error)
+    logger.error(`Failed to refresh ${props.provider.name}:`, error)
     ElMessage.error(`刷新 ${props.provider.name} 失败`)
   } finally {
     isRefreshing.value = false
@@ -510,28 +538,22 @@ const refreshWebView = async(): Promise<void> => {
  * 启用WebView
  */
 const enableWebView = async(): Promise<void> => {
-  console.log(`Enabling WebView for ${props.provider.name}`)
-
   isLoading.value = true
   const provider = chatStore.getProvider(props.provider.id)
   if (provider) {
     provider.isEnabled = true
     provider.loadingState = 'loading'
-    console.log(`Provider ${props.provider.name} enabled, isEnabled: ${provider.isEnabled}`)
   }
 
   // 等待下一个tick，确保WebView组件已经渲染
   await nextTick()
-  console.log(`After nextTick, webViewRef exists: ${!!webViewRef.value}`)
 
   // 如果WebView组件存在，手动创建WebView
   if (webViewRef.value) {
     try {
-      console.log(`Calling create() for ${props.provider.name}`)
       await webViewRef.value.create()
-      console.log(`WebView created successfully for ${props.provider.name}`)
     } catch (error) {
-      console.error('Failed to create WebView:', error)
+      logger.error('Failed to create WebView:', error)
       isLoading.value = false
       if (provider) {
         provider.loadingState = 'error'
@@ -539,7 +561,7 @@ const enableWebView = async(): Promise<void> => {
       }
     }
   } else {
-    console.error(`WebView ref not found for ${props.provider.name}`)
+    logger.error(`WebView ref not found for ${props.provider.name}`)
     isLoading.value = false
   }
 }
@@ -598,7 +620,6 @@ const handleLoginStatusChanged = (status: LoginStatus): void => {
   // 只有在状态真正发生变化时才更新
   if (props.provider.loginStatus !== status) {
     chatStore.updateProviderLoginStatus(props.provider.id, status)
-    console.log(`Login status changed for ${props.provider.name}: ${status}`)
 
     // 触发全局登录状态变化事件，让UnifiedInput组件能够监听
     const loginStatusChangedEvent = new CustomEvent('login-status-changed', {
@@ -609,6 +630,14 @@ const handleLoginStatusChanged = (status: LoginStatus): void => {
       }
     })
     window.dispatchEvent(loginStatusChangedEvent)
+
+    // 登录成功且卡片是点击「未登录」标签自动全屏的，恢复原布局
+    if (status === 'logged-in' && autoMaximizedForLogin.value) {
+      autoMaximizedForLogin.value = false
+      if (layoutStore.cardConfigs[props.provider.id]?.isMaximized) {
+        layoutStore.restoreCardFromMaximized(props.provider.id)
+      }
+    }
   }
 }
 
@@ -617,14 +646,6 @@ const handleLoginStatusChanged = (status: LoginStatus): void => {
  */
 const handleTitleChanged = (title: string): void => {
   layoutStore.updateCardTitle(props.provider.id, title)
-}
-
-/**
- * URL变化处理
- */
-const handleUrlChanged = (url: string): void => {
-  // 可以在这里处理URL变化逻辑
-  console.log(`${props.provider.name} URL changed:`, url)
 }
 
 /**
@@ -680,130 +701,6 @@ const openProxyDialog = (): void => {
 }
 
 /**
- * 处理代理开关切换
- */
-const handleProxyToggle = (enabled: boolean): void => {
-  if (!enabled) {
-    // 禁用代理时重置为默认值
-    proxyConfig.value = {
-      enabled: false,
-      protocol: 'http',
-      address: '127.0.0.1',
-      port: '7897'
-    }
-  }
-}
-
-/**
- * 保存代理配置
- */
-const saveProxyConfig = async(): Promise<void> => {
-  try {
-    // 验证配置
-    if (proxyConfig.value.enabled) {
-      if (!proxyConfig.value.address || !proxyConfig.value.port) {
-        ElMessage.error('请填写完整的代理配置信息')
-        return
-      }
-
-      // 验证端口号
-      const port = parseInt(proxyConfig.value.port, 10)
-      if (port < 1 || port > 65535) {
-        ElMessage.error('端口号必须在1-65535之间')
-        return
-      }
-    }
-
-    // 保存配置到本地存储
-    saveProxyConfigToStorage()
-
-    // 应用代理配置到webview
-    await applyProxyConfig()
-
-    ElMessage.success('代理配置已保存并应用')
-    proxyDialogVisible.value = false
-  } catch (error) {
-    console.error('保存代理配置失败:', error)
-    ElMessage.error('保存代理配置失败')
-  }
-}
-
-/**
- * 从存储中加载代理配置
- */
-const loadProxyConfig = (): void => {
-  try {
-    const key = `proxy-config-${props.provider.id}`
-    const storedConfig = getConfigValue<Record<string, unknown> | null>(key, null)
-    if (storedConfig) {
-      proxyConfig.value = { ...proxyConfig.value, ...storedConfig }
-      console.log(`Loaded proxy config for ${props.provider.name} from storage:`, storedConfig)
-    } else {
-      console.log(`No proxy config found for ${props.provider.name} in storage`)
-    }
-  } catch (error) {
-    console.error(`Failed to load proxy config for ${props.provider.name}:`, error)
-  }
-}
-
-/**
- * 保存代理配置到存储
- */
-const saveProxyConfigToStorage = (): void => {
-  try {
-    const key = `proxy-config-${props.provider.id}`
-    setConfigValue(key, proxyConfig.value)
-    console.log(`Saved proxy config for ${props.provider.name} to storage:`, proxyConfig.value)
-  } catch (error) {
-    console.error(`Failed to save proxy config for ${props.provider.name} to storage:`, error)
-  }
-}
-
-/**
- * 应用代理配置到webview
- */
-const applyProxyConfig = async(): Promise<void> => {
-  if (!window.electronAPI) {
-    console.warn('Electron API不可用，无法设置代理')
-    return
-  }
-
-  try {
-    if (proxyConfig.value.enabled) {
-      const proxyUrl = `${proxyConfig.value.protocol}://${proxyConfig.value.address}:${proxyConfig.value.port}`
-
-      // 通过IPC通知主进程设置代理
-      await window.electronAPI.setProxy({
-        webviewId: props.provider.webviewId,
-        proxyRules: proxyUrl,
-        enabled: true
-      })
-
-      console.log(`已为 ${props.provider.name} 设置代理: ${proxyUrl}`)
-    } else {
-      // 禁用代理
-      await window.electronAPI.setProxy({
-        webviewId: props.provider.webviewId,
-        proxyRules: 'direct://',
-        enabled: false
-      })
-
-      console.log(`已为 ${props.provider.name} 禁用代理`)
-    }
-
-    // 重新加载webview使代理配置生效
-    if (webViewRef.value) {
-      setTimeout(() => {
-        webViewRef.value?.refresh()
-      }, 500)
-    }
-  } catch (error) {
-    console.error('应用代理配置失败:', error)
-    throw error
-  }
-}
-
-/**
  * 发送消息到WebView
  */
 const sendMessage = async(message: string): Promise<boolean> => {
@@ -815,7 +712,7 @@ const sendMessage = async(message: string): Promise<boolean> => {
     await webViewRef.value.sendMessage(message)
     return true
   } catch (error) {
-    console.error(`Failed to send message to ${props.provider.name}:`, error)
+    logger.error(`Failed to send message to ${props.provider.name}:`, error)
     return false
   }
 }
@@ -935,6 +832,14 @@ onMounted(() => {
 
 .status-tag {
   margin-left: 4px;
+}
+
+.status-tag--clickable {
+  cursor: pointer;
+}
+
+.status-tag--clickable:hover {
+  filter: brightness(0.92);
 }
 
 .header-right {

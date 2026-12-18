@@ -1,46 +1,21 @@
 /**
  * IPC通信处理器
- * 负责处理主进程和渲染进程之间的通信
+ * 负责组合各业务域 IPC 模块并统一管理生命周期
  */
 
-import {
-  ipcMain, IpcMainEvent, IpcMainInvokeEvent, app, dialog, shell
-} from 'electron'
+import { logger } from '../logger'
+import { ipcMain } from 'electron'
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import { EventEmitter } from 'events'
-import { join, basename, extname } from 'path'
-import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, renameSync
-} from 'fs'
 import { WindowManager } from './WindowManager'
 import { SessionManager } from './SessionManager'
-import { getSendMessageScript } from '../../src/utils/MessageScripts'
-import { getStatusMonitorScript } from '../../src/utils/StatusMonitorScripts'
-import { getFileUploadScript } from '../../src/utils/UploadScripts'
-import {
-  IPCChannel,
-  MessageSendRequest,
-  MessageSendResponse,
-  WebViewCreateRequest,
-  WebViewCreateResponse,
-  WebViewExecuteScriptRequest,
-  WebViewExecuteScriptResponse,
-  SessionCheckResponse,
-  StorageRequest,
-  StorageResponse,
-  SettingsRequest,
-  SettingsResponse,
-  ErrorReportRequest,
-  PerformanceMetricsResponse,
-  AIStatusStartMonitoringRequest,
-  AIStatusStartMonitoringResponse,
-  AIStatusInfo,
-  AIStatusChangeEvent,
-  FileOpenDialogRequest,
-  FileReadRequest,
-  FileReadResponse,
-  FileUploadToWebViewRequest,
-  FileUploadToWebViewResponse
-} from '../../src/types/ipc'
+import { IPCChannel } from '../../src/types/ipc'
+import { WindowIpc } from '../ipc/WindowIpc'
+import { WebViewIpc } from '../ipc/WebViewIpc'
+import { StorageIpc } from '../ipc/StorageIpc'
+import { FileIpc } from '../ipc/FileIpc'
+import { StatusMonitorManager } from '../ipc/StatusMonitorManager'
+import type { IpcModule, IpcModuleContext, IpcRegistrar } from '../ipc/types'
 
 /**
  * IPC处理器配置接口
@@ -51,33 +26,23 @@ export interface IPCHandlerConfig {
   maxRetries?: number
 }
 
-const STORAGE_VERSION = 1
-
-interface StorageFile {
-  version: number
-  values: Record<string, unknown>
-}
-
-const isRecordValue = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
 /**
  * IPC通信处理器类
  */
 export class IPCHandler extends EventEmitter {
-  private windowManager: WindowManager
+  private readonly windowManager: WindowManager
 
-  private sessionManager: SessionManager
+  private readonly config: IPCHandlerConfig
 
-  private config: IPCHandlerConfig
+  private readonly invokeChannels = new Set<string>()
 
-  private requestMap: Map<string, { resolve: Function; reject: Function; timeout: NodeJS.Timeout }> = new Map()
+  private readonly rawInvokeChannels = new Set<string>()
 
-  private messageHandlers: Map<IPCChannel, Function> = new Map()
+  private readonly sendChannels = new Set<string>()
 
-  private invokeHandlers: Map<IPCChannel, Function> = new Map()
+  private readonly rawOnChannels = new Set<string>()
 
-  private aiStatusMonitorListeners?: { [webviewId: string]: (event: any) => void }
+  private readonly statusMonitorManager: StatusMonitorManager
 
   constructor(
     windowManager: WindowManager,
@@ -86,7 +51,6 @@ export class IPCHandler extends EventEmitter {
   ) {
     super()
     this.windowManager = windowManager
-    this.sessionManager = sessionManager
     this.config = {
       enableLogging: true,
       requestTimeout: 30000,
@@ -94,1290 +58,150 @@ export class IPCHandler extends EventEmitter {
       ...config
     }
 
-    this.initializeHandlers()
-  }
+    const context: IpcModuleContext = {
+      windowManager,
+      sessionManager,
+      registrar: this.createRegistrar()
+    }
 
-  /**
-   * 初始化IPC处理器
-   */
-  private initializeHandlers(): void {
-    // 注册invoke处理器（双向通信）
-    this.registerInvokeHandlers()
+    const webViewIpc = new WebViewIpc(context)
+    this.statusMonitorManager = new StatusMonitorManager(context)
 
-    // 注册send处理器（单向通信）
-    this.registerSendHandlers()
+    const modules: IpcModule[] = [
+      new WindowIpc(context),
+      webViewIpc,
+      new FileIpc(context, webViewIpc),
+      new StorageIpc(context),
+      this.statusMonitorManager
+    ]
+
+    for (const module of modules) {
+      module.register()
+    }
 
     this.log('IPC handlers initialized')
   }
 
-  /**
-   * 注册invoke处理器
-   */
-  private registerInvokeHandlers(): void {
-    // 应用信息和窗口控制
-    ipcMain.handle('get-app-version', this.handleGetAppVersion.bind(this))
-    ipcMain.handle('get-system-info', this.handleGetSystemInfo.bind(this))
-    ipcMain.handle('minimize-window', this.handleMinimizeWindow.bind(this))
-    ipcMain.handle('close-window', this.handleCloseWindow.bind(this))
-    ipcMain.handle('maximize-window', this.handleMaximizeWindow.bind(this))
-    ipcMain.handle('unmaximize-window', this.handleUnmaximizeWindow.bind(this))
-    ipcMain.handle('is-maximized', this.handleIsMaximized.bind(this))
-    ipcMain.handle('toggle-fullscreen', this.handleToggleFullScreen.bind(this))
-    ipcMain.handle(IPCChannel.DISPLAY_GET_LAYOUT, () => this.windowManager.getDisplayLayout())
-
-    // WebView管理
-    ipcMain.handle('send-message-to-webview', (_event, data) => this.handleSendMessageToWebView(data))
-    ipcMain.handle('refresh-webview', (_event, webviewId) => this.handleRefreshWebView(webviewId))
-    ipcMain.handle('refresh-all-webviews', () => this.handleRefreshAllWebViews())
-    ipcMain.handle('load-webview', (_event, data) => this.handleLoadWebView(data))
-    ipcMain.handle('open-devtools', (_event, webviewId) => this.handleOpenDevTools(webviewId))
-    ipcMain.handle('open-external', (_event, url: string) => this.handleOpenExternal(url))
-
-    // 应用控制
-    this.handleInvoke(IPCChannel.APP_READY, this.handleAppReady.bind(this))
-    this.handleInvoke(IPCChannel.APP_QUIT, this.handleAppQuit.bind(this))
-    this.handleInvoke(IPCChannel.APP_MINIMIZE, this.handleAppMinimize.bind(this))
-    this.handleInvoke(IPCChannel.APP_MAXIMIZE, this.handleAppMaximize.bind(this))
-    this.handleInvoke(IPCChannel.APP_RESTORE, this.handleAppRestore.bind(this))
-
-    // 消息处理
-    this.handleInvoke(IPCChannel.MESSAGE_SEND, this.handleMessageSend.bind(this))
-    this.handleInvoke(IPCChannel.MESSAGE_SEND_ALL, this.handleMessageSendAll.bind(this))
-
-    // WebView管理
-    this.handleInvoke(IPCChannel.WEBVIEW_CREATE, this.handleWebViewCreate.bind(this))
-    this.handleInvoke(IPCChannel.WEBVIEW_DESTROY, this.handleWebViewDestroy.bind(this))
-    this.handleInvoke(IPCChannel.WEBVIEW_RELOAD, this.handleWebViewReload.bind(this))
-    this.handleInvoke(IPCChannel.WEBVIEW_NAVIGATE, this.handleWebViewNavigate.bind(this))
-    this.handleInvoke(IPCChannel.WEBVIEW_EXECUTE_SCRIPT, this.handleWebViewExecuteScript.bind(this))
-    this.handleInvoke(IPCChannel.WEBVIEW_INSERT_CSS, this.handleWebViewInsertCSS.bind(this))
-    this.handleInvoke(IPCChannel.WEBVIEW_SET_PROXY, this.handleWebViewSetProxy.bind(this))
-
-    // 会话管理
-    this.handleInvoke(IPCChannel.SESSION_CLEAR, this.handleSessionClear.bind(this))
-    this.handleInvoke(IPCChannel.SESSION_CHECK, this.handleSessionCheck.bind(this))
-
-    // 存储操作
-    this.handleInvoke(IPCChannel.STORAGE_GET, this.handleStorageGet.bind(this))
-    this.handleInvoke(IPCChannel.STORAGE_SET, this.handleStorageSet.bind(this))
-    this.handleInvoke(IPCChannel.STORAGE_DELETE, this.handleStorageDelete.bind(this))
-    this.handleInvoke(IPCChannel.STORAGE_CLEAR, this.handleStorageClear.bind(this))
-
-    // 设置管理
-    this.handleInvoke(IPCChannel.SETTINGS_GET, this.handleSettingsGet.bind(this))
-    this.handleInvoke(IPCChannel.SETTINGS_SET, this.handleSettingsSet.bind(this))
-    this.handleInvoke(IPCChannel.SETTINGS_RESET, this.handleSettingsReset.bind(this))
-
-    // 性能监控
-    this.handleInvoke(IPCChannel.PERFORMANCE_GET_METRICS, this.handlePerformanceGetMetrics.bind(this))
-
-    // AI状态监控
-    this.handleInvoke(IPCChannel.AI_STATUS_START_MONITORING, this.handleAIStatusStartMonitoring.bind(this))
-    this.handleInvoke(IPCChannel.AI_STATUS_STOP_MONITORING, this.handleAIStatusStopMonitoring.bind(this))
-    this.handleInvoke(IPCChannel.AI_STATUS_GET_CURRENT, this.handleAIStatusGetCurrent.bind(this))
-
-    // 新增：获取预加载脚本路径
-    ipcMain.handle('get-preload-path', (_event, preloadName: string) => {
-      const path = require('path')
-      // __dirname 在主进程中指向 dist-electron 目录
-      return path.resolve(__dirname, preloadName)
-    })
-
-    // 文件对话框
-    ipcMain.handle('open-file-dialog', async(_event, data?: FileOpenDialogRequest) => {
-      try {
-        const mainWindow = this.windowManager.getMainWindow()
-        const properties: Electron.OpenDialogOptions['properties'] = ['openFile']
-        if (data?.multiSelections !== false) {
-          properties.push('multiSelections')
-        }
-        const options: Electron.OpenDialogOptions = { properties, title: '选择要发送的文件' }
-        if (data?.filters) options.filters = data.filters
-        const result = mainWindow
-          ? await dialog.showOpenDialog(mainWindow, options)
-          : await dialog.showOpenDialog(options)
-        return { canceled: result.canceled, filePaths: result.filePaths }
-      } catch (error) {
-        console.error('[IPCHandler] Failed to open file dialog:', error)
-        return { canceled: true, filePaths: [] }
-      }
-    })
-
-    ipcMain.handle('file:read', async(_event, data: FileReadRequest): Promise<FileReadResponse> => {
-      try {
-        const { filePath } = data
-        if (!existsSync(filePath)) {
-          return {
-            success: false, name: '', size: 0, mimeType: '', base64: '', error: 'File not found'
+  private createRegistrar(): IpcRegistrar {
+    return {
+      invoke: <T, R>(
+        channel: string,
+        handler: (data: T, event: IpcMainInvokeEvent) => Promise<R> | R
+      ): void => {
+        this.invokeChannels.add(channel)
+        ipcMain.handle(channel, async(event: IpcMainInvokeEvent, data: T) => {
+          try {
+            this.log(`Handling invoke: ${channel}`)
+            const result = await handler(data, event)
+            this.log(`Invoke completed: ${channel}`)
+            return result
+          } catch (error) {
+            this.log(`Invoke error: ${channel}`, error)
+            throw error
           }
-        }
-        const buffer = readFileSync(filePath)
-        const name = basename(filePath)
-        const ext = extname(filePath).toLowerCase()
-        const mimeType = getMimeType(ext)
-        const base64 = buffer.toString('base64')
-        return {
-          success: true, name, size: buffer.length, mimeType, base64
-        }
-      } catch (error) {
-        return {
-          success: false,
-          name: '',
-          size: 0,
-          mimeType: '',
-          base64: '',
-          error: error instanceof Error ? error.message : 'Unknown error'
-        }
+        })
+      },
+      rawInvoke: <R>(
+        channel: string,
+        handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<R> | R
+      ): void => {
+        this.rawInvokeChannels.add(channel)
+        ipcMain.handle(channel, async(event: IpcMainInvokeEvent, ...args: unknown[]) => {
+          try {
+            this.log(`Handling invoke: ${channel}`)
+            const result = await handler(event, ...args)
+            this.log(`Invoke completed: ${channel}`)
+            return result
+          } catch (error) {
+            this.log(`Invoke error: ${channel}`, error)
+            throw error
+          }
+        })
+      },
+      send: <T>(channel: string, handler: (data: T, event: IpcMainEvent) => void): void => {
+        this.sendChannels.add(channel)
+        ipcMain.on(channel, (event: IpcMainEvent, data: T) => {
+          try {
+            this.log(`Handling send: ${channel}`)
+            handler(data, event)
+          } catch (error) {
+            this.log(`Send error: ${channel}`, error)
+          }
+        })
+      },
+      rawOn: (channel: string, handler: (event: IpcMainEvent, ...args: unknown[]) => void): void => {
+        this.rawOnChannels.add(channel)
+        ipcMain.on(channel, (event: IpcMainEvent, ...args: unknown[]) => {
+          try {
+            handler(event, ...args)
+          } catch (error) {
+            this.log(`Send error: ${channel}`, error)
+          }
+        })
+      },
+      sendToRenderer: <T>(channel: IPCChannel, data?: T, windowId?: string): void => {
+        this.sendToRenderer(channel, data, windowId)
+      },
+      log: (message: string, data?: unknown): void => {
+        this.log(message, data)
+      },
+      emit: (event: string, ...args: unknown[]): void => {
+        this.emit(event, ...args)
       }
-    })
-
-    ipcMain.handle('file:upload-to-webview', async(_event, data: FileUploadToWebViewRequest): Promise<FileUploadToWebViewResponse> => {
-      try {
-        const { webviewId, providerId, file } = data
-        const script = getFileUploadScript(providerId, file)
-        await this.executeInWebViewContainer(webviewId, script)
-        return { success: true, providerId }
-      } catch (error) {
-        return {
-          success: false,
-          providerId: data.providerId,
-          error: error instanceof Error ? error.message : 'Unknown error'
-        }
-      }
-    })
-  }
-
-  /**
-   * 注册send处理器
-   */
-  private registerSendHandlers(): void {
-    // 错误报告
-    this.handleSend(IPCChannel.ERROR_REPORT, this.handleErrorReport.bind(this))
-
-    // 消息接收通知
-    this.handleSend(IPCChannel.MESSAGE_RECEIVED, this.handleMessageReceived.bind(this))
-    this.handleSend(IPCChannel.MESSAGE_ERROR, this.handleMessageError.bind(this))
-
-    // 监听来自WebView preload脚本的AI状态变化事件
-    ipcMain.on('webview-ai-status-change', (_event, data) => {
-      const { providerId, status, details } = data
-
-      // 转换状态为统一格式
-      const statusMap: Record<string, string> = {
-        ai_responding: 'responding',
-        ai_completed: 'completed',
-        waiting_input: 'waiting_input'
-      }
-      const mappedStatus = statusMap[status] || status
-
-      const statusChangeEvent: AIStatusChangeEvent = {
-        providerId,
-        status: mappedStatus as 'waiting_input' | 'responding' | 'completed',
-        timestamp: Date.now(),
-        details
-      }
-
-      this.sendToRenderer(IPCChannel.AI_STATUS_CHANGE, statusChangeEvent)
-      this.log(`AI status changed for ${providerId}: ${mappedStatus}`)
-    })
-
-    // 内部AI状态变化事件
-    ipcMain.on('internal-ai-status-change', (_event, data) => {
-      const { providerId, statusData } = data
-      this.log(`Internal AI status changed for ${providerId}:`, statusData)
-
-      // 转换状态为统一格式
-      const statusMap: Record<string, string> = {
-        ai_responding: 'responding',
-        ai_completed: 'completed',
-        waiting_input: 'waiting_input'
-      }
-
-      const status = statusMap[statusData.status] || statusData.status
-
-      // 创建状态变化事件
-      const statusChangeEvent: AIStatusChangeEvent = {
-        providerId,
-        status: status as 'waiting_input' | 'responding' | 'completed',
-        timestamp: Date.now(),
-        details: statusData.details
-      }
-
-      // 发送状态变化事件到渲染进程
-      this.sendToRenderer(IPCChannel.AI_STATUS_CHANGE, statusChangeEvent)
-
-      this.log(`AI status changed for ${providerId}: ${status}`)
-    })
-  }
-
-  /**
-   * 注册invoke处理器
-   */
-  private handleInvoke<T = any, R = any>(
-    channel: IPCChannel,
-    handler: (data: T, event: IpcMainInvokeEvent) => Promise<R> | R
-  ): void {
-    this.invokeHandlers.set(channel, handler)
-
-    ipcMain.handle(channel, async(event: IpcMainInvokeEvent, data: T) => {
-      try {
-        this.log(`Handling invoke: ${channel}`, data)
-        const result = await handler(data, event)
-        this.log(`Invoke result: ${channel}`, result)
-        return result
-      } catch (error) {
-        this.log(`Invoke error: ${channel}`, error)
-        throw error
-      }
-    })
-  }
-
-  /**
-   * 注册send处理器
-   */
-  private handleSend<T = any>(
-    channel: IPCChannel,
-    handler: (data: T, event: IpcMainEvent) => void
-  ): void {
-    this.messageHandlers.set(channel, handler)
-
-    ipcMain.on(channel, (event: IpcMainEvent, data: T) => {
-      try {
-        this.log(`Handling send: ${channel}`, data)
-        handler(data, event)
-      } catch (error) {
-        this.log(`Send error: ${channel}`, error)
-      }
-    })
+    }
   }
 
   /**
    * 发送消息到渲染进程
    */
-  sendToRenderer<T = any>(channel: IPCChannel, data?: T, windowId?: string): void {
+  sendToRenderer<T>(channel: IPCChannel, data?: T, windowId?: string): void {
     const window = windowId ? this.windowManager.getWindow(windowId) : this.windowManager.getMainWindow()
     if (window && !window.isDestroyed()) {
       window.webContents.send(channel, data)
-      this.log(`Sent to renderer: ${channel}`, data)
+      this.log(`Sent to renderer: ${channel}`)
     }
   }
 
   /**
    * 广播消息到所有窗口
    */
-  broadcast<T = any>(channel: IPCChannel, data?: T): void {
+  broadcast<T>(channel: IPCChannel, data?: T): void {
     const windows = this.windowManager.getAllWindows()
-    windows.forEach((window, _windowId) => {
+    windows.forEach((window) => {
       if (!window.isDestroyed()) {
         window.webContents.send(channel, data)
       }
     })
-    this.log(`Broadcasted: ${channel}`, data)
+    this.log(`Broadcasted: ${channel}`)
   }
 
-  // ==================== 处理器实现 ====================
-
-  /**
-   * 获取应用版本
-   */
-  private async handleGetAppVersion(): Promise<string> {
-    const { app } = require('electron')
-    return app.getVersion()
-  }
-
-  /**
-   * 获取系统信息
-   */
-  private async handleGetSystemInfo(): Promise<{ platform: string; nodeVersion: string; electronVersion: string }> {
-    return {
-      platform: process.platform,
-      nodeVersion: process.versions.node,
-      electronVersion: process.versions.electron || 'Unknown'
-    }
-  }
-
-  /**
-   * 用系统默认浏览器打开外部链接
-   */
-  private async handleOpenExternal(url: string): Promise<void> {
-    const { protocol } = new URL(url)
-    if (protocol !== 'http:' && protocol !== 'https:') {
-      throw new Error(`Unsupported protocol: ${protocol}`)
-    }
-    await shell.openExternal(url)
-  }
-
-  /**
-   * 最小化窗口
-   */
-  private async handleMinimizeWindow(): Promise<void> {
-    this.windowManager.minimizeWindow('main')
-  }
-
-  /**
-   * 关闭窗口
-   */
-  private async handleCloseWindow(): Promise<void> {
-    const { app } = require('electron')
-    app.quit()
-  }
-
-  /**
-   * 最大化窗口
-   */
-  private async handleMaximizeWindow(): Promise<void> {
-    this.windowManager.maximizeWindow('main')
-  }
-
-  /**
-   * 取消最大化窗口
-   */
-  private async handleUnmaximizeWindow(): Promise<void> {
-    this.windowManager.unmaximizeWindow('main')
-  }
-
-  /**
-   * 检查窗口是否最大化
-   */
-  private async handleIsMaximized(): Promise<boolean> {
-    const window = this.windowManager.getMainWindow()
-    return window ? window.isMaximized() : false
-  }
-
-  /**
-   * 切换全屏状态
-   */
-  private async handleToggleFullScreen(): Promise<void> {
-    this.windowManager.toggleFullScreen('main')
-    this.sendToRenderer(IPCChannel.DISPLAY_LAYOUT_CHANGE, this.windowManager.getDisplayLayout())
-  }
-
-  /**
-   * 发送消息到WebView
-   */
-  private async handleSendMessageToWebView(data: { webviewId: string; message: string }): Promise<boolean> {
-    try {
-      this.log(`Sending message to WebView ${data.webviewId}:`, data.message)
-
-      const mainWindow = this.windowManager.getMainWindow()
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        throw new Error('Main window not available')
-      }
-
-      // 从webviewId推断providerId（webview-webview-kimi -> kimi）
-      let providerId = data.webviewId.replace('webview-', '')
-
-      // 对于总结模式的provider（id格式为summary-{originalId}），使用原始provider的发送脚本
-      if (providerId.startsWith('summary-')) {
-        providerId = providerId.replace('summary-', '')
-        this.log('[IPC] Detected summary provider, using original provider:', providerId)
-      }
-
-      this.log('[IPC] Provider ID:', providerId)
-
-      // 使用MessageScripts工具类获取对应的发送脚本
-      const sendScript = getSendMessageScript(providerId, data.message)
-
-      this.log('[IPC] Generated send script:', sendScript)
-
-      const webviewId = data.webviewId.includes('webview-') ? `${data.webviewId}-element` : `webview-${data.webviewId}-element`
-
-      // 避免两层转义：直接将sendScript作为字符串传递给WebView
-      const script = `
-        (async function() {
-          try {
-            console.log('[IPC] Starting message send process...');
-            
-            const webviewElement = document.querySelector('#${webviewId}');
-            console.log('[IPC] WebView element:', webviewElement);
-            
-            if (!webviewElement) {
-              console.error('[IPC] WebView element not found:', '${webviewId}');
-              return false;
-            }
-            
-            console.log('[IPC] Executing script in WebView...');
-            
-            // 直接执行sendScript，避免两层转义
-            const result = await webviewElement.executeJavaScript(${JSON.stringify(sendScript)});
-            
-            console.log('[IPC] Script result:', result);
-            return result === true;
-          } catch (error) {
-            console.error('[IPC] Error in script execution:', error);
-            return false;
-          }
-        })()
-      `
-
-      // 执行脚本
-      const result = await mainWindow.webContents.executeJavaScript(script)
-      this.log(`Message send script executed for ${data.webviewId}, result:`, result)
-      return result === true
-    } catch (error) {
-      this.log(`Failed to send message to WebView ${data.webviewId}:`, error)
-      throw error
-    }
-  }
-
-  /**
-   * 刷新WebView
-   */
-  private async handleRefreshWebView(webviewId: string): Promise<void> {
-    try {
-      this.log(`Refreshing WebView: ${webviewId}`)
-
-      const mainWindow = this.windowManager.getMainWindow()
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        throw new Error('Main window not available')
-      }
-
-      // 执行JavaScript代码来刷新WebView
-      const script = `
-        (function() {
-          try {
-            const webviewElement = document.querySelector('#${webviewId}-element');
-            if (webviewElement && webviewElement.reload) {
-              webviewElement.reload();
-              console.log('WebView reloaded successfully: ${webviewId}');
-              return true;
-            } else {
-              console.error('WebView element not found or does not support reload: ${webviewId}');
-              return false;
-            }
-          } catch (error) {
-            console.error('Error reloading WebView:', error);
-            return false;
-          }
-        })()
-      `
-
-      const result = await mainWindow.webContents.executeJavaScript(script)
-      this.log(`WebView refresh result for ${webviewId}:`, result)
-
-      if (!result) {
-        throw new Error('Failed to refresh WebView - WebView may not be ready')
-      }
-    } catch (error) {
-      this.log(`Failed to refresh WebView ${webviewId}:`, error)
-      throw error
-    }
-  }
-
-  /**
-   * 刷新所有WebView
-   */
-  private async handleRefreshAllWebViews(): Promise<void> {
-    // 这里应该实现刷新所有WebView的逻辑
-    this.log('Refreshing all WebViews')
-  }
-
-  /**
-   * 加载WebView
-   */
-  private async handleLoadWebView(data: { webviewId: string; url: string }): Promise<void> {
-    // 这里应该实现实际的WebView加载逻辑
-    this.log(`Loading WebView ${data.webviewId} with URL:`, data.url)
-  }
-
-  /**
-   * 打开WebView控制台
-   */
-  private async handleOpenDevTools(webviewId: string): Promise<void> {
-    try {
-      this.log(`Opening DevTools for WebView: ${webviewId}`)
-
-      const mainWindow = this.windowManager.getMainWindow()
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        throw new Error('Main window not available')
-      }
-
-      // 执行JavaScript代码来打开WebView的控制台
-      const script = `
-        (function() {
-          try {
-            const webviewElement = document.querySelector('#${webviewId}-element');
-            if (webviewElement && webviewElement.openDevTools) {
-              webviewElement.openDevTools();
-              console.log('DevTools opened for WebView: ${webviewId}');
-              return true;
-            } else {
-              console.error('WebView element not found or does not support openDevTools: ${webviewId}');
-              return false;
-            }
-          } catch (error) {
-            console.error('Error opening DevTools:', error);
-            return false;
-          }
-        })()
-      `
-
-      const result = await mainWindow.webContents.executeJavaScript(script)
-      this.log(`DevTools open result for ${webviewId}:`, result)
-
-      if (!result) {
-        throw new Error('Failed to open DevTools - WebView may not be ready')
-      }
-    } catch (error) {
-      this.log(`Failed to open DevTools for WebView ${webviewId}:`, error)
-      throw error
-    }
-  }
-
-  /**
-   * 处理应用就绪
-   */
-  private async handleAppReady(): Promise<{ success: boolean; version: string }> {
-    const { app } = require('electron')
-    return {
-      success: true,
-      version: app.getVersion()
-    }
-  }
-
-  /**
-   * 处理应用退出
-   */
-  private async handleAppQuit(): Promise<{ success: boolean }> {
-    const { app } = require('electron')
-    app.quit()
-    return { success: true }
-  }
-
-  /**
-   * 处理应用最小化
-   */
-  private async handleAppMinimize(): Promise<{ success: boolean }> {
-    const success = this.windowManager.minimizeWindow('main')
-    return { success }
-  }
-
-  /**
-   * 处理应用最大化
-   */
-  private async handleAppMaximize(): Promise<{ success: boolean }> {
-    const success = this.windowManager.maximizeWindow('main')
-    return { success }
-  }
-
-  /**
-   * 处理应用恢复
-   */
-  private async handleAppRestore(): Promise<{ success: boolean }> {
-    const success = this.windowManager.showWindow('main')
-    return { success }
-  }
-
-  /**
-   * 处理消息发送
-   */
-  private async handleMessageSend(data: MessageSendRequest): Promise<MessageSendResponse> {
-    const { content, targetProviders, messageId } = data
-    const finalMessageId = messageId || this.generateId()
-    const results: MessageSendResponse['results'] = []
-
-    const providers = targetProviders || this.sessionManager.getActiveSessionIds()
-
-    for (const providerId of providers) {
-      try {
-        // 这里应该实现实际的消息发送逻辑
-        // 暂时返回成功状态
-        results.push({
-          providerId,
-          success: true
-        })
-
-        // 通知渲染进程消息已发送
-        this.sendToRenderer(IPCChannel.MESSAGE_RECEIVED, {
-          messageId: finalMessageId,
-          providerId,
-          content
-        })
-      } catch (error) {
-        results.push({
-          providerId,
-          success: false,
-          error: error instanceof Error ? error.message : 'Unknown error'
-        })
-      }
-    }
-
-    return {
-      messageId: finalMessageId,
-      results
-    }
-  }
-
-  /**
-   * 处理消息发送到所有提供商
-   */
-  private async handleMessageSendAll(data: MessageSendRequest): Promise<MessageSendResponse> {
-    // 获取所有活跃的会话
-    const allProviders = this.sessionManager.getActiveSessionIds()
-    return this.handleMessageSend({
-      ...data,
-      targetProviders: allProviders
-    })
-  }
-
-  /**
-   * 处理WebView创建
-   */
-  private async handleWebViewCreate(data: WebViewCreateRequest): Promise<WebViewCreateResponse> {
-    try {
-      const { providerId } = data
-      const webviewId = this.generateId()
-
-      // 创建会话
-      await this.sessionManager.createProviderSession(providerId)
-
-      return {
-        webviewId,
-        providerId,
-        success: true
-      }
-    } catch (error) {
-      return {
-        webviewId: '',
-        providerId: data.providerId,
-        success: false,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      }
-    }
-  }
-
-  /**
-   * 处理WebView销毁
-   */
-  private async handleWebViewDestroy(_data: { webviewId: string }): Promise<{ success: boolean }> {
-    // 实现WebView销毁逻辑
-    return { success: true }
-  }
-
-  /**
-   * 处理WebView重新加载
-   */
-  private async handleWebViewReload(_data: { webviewId: string }): Promise<{ success: boolean }> {
-    // 实现WebView重新加载逻辑
-    return { success: true }
-  }
-
-  /**
-   * 处理WebView导航
-   */
-  private async handleWebViewNavigate(_data: { webviewId: string; url: string }): Promise<{ success: boolean }> {
-    // 实现WebView导航逻辑
-    return { success: true }
-  }
-
-  /**
-   * 处理WebView脚本执行
-   */
-  private async handleWebViewExecuteScript(data: WebViewExecuteScriptRequest): Promise<WebViewExecuteScriptResponse> {
-    try {
-      this.log(`Executing script in WebView ${data.webviewId}`)
-
-      const mainWindow = this.windowManager.getMainWindow()
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        throw new Error('Main window not available')
-      }
-      const webviewId = data.webviewId.includes('webview-') ? `${data.webviewId}-element` : `webview-${data.webviewId}-element`
-
-      // 执行JavaScript代码
-      const script = `
-        (async function() {
-          try {
-            console.log('[IPC] Starting script execution process...');
-            
-            const webviewElement = document.querySelector('#${webviewId}');
-            console.log('[IPC] WebView element:', webviewElement);
-            
-            if (!webviewElement) {
-              console.error('[IPC] WebView element not found:', '${webviewId}');
-              return false;
-            }
-            
-            console.log('[IPC] Executing script in WebView...');
-            
-            // 直接执行传入的脚本
-            const result = await webviewElement.executeJavaScript(${JSON.stringify(data.script)});
-            
-            console.log('[IPC] Script result:', result);
-            return result;
-          } catch (error) {
-            console.error('[IPC] Error in script execution:', error);
-            return false;
-          }
-        })()
-      `
-
-      // 执行脚本
-      const result = await mainWindow.webContents.executeJavaScript(script)
-      this.log(`Script executed for ${data.webviewId}, result:`, result)
-
-      return {
-        result
-      }
-    } catch (error) {
-      this.log(`Failed to execute script in WebView ${data.webviewId}:`, error)
-      return {
-        result: null,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      }
-    }
-  }
-
-  /**
-   * 处理WebView CSS插入
-   */
-  private async handleWebViewInsertCSS(_data: { webviewId: string; css: string }): Promise<{ success: boolean }> {
-    // 实现CSS插入逻辑
-    return { success: true }
-  }
-
-  /**
-   * 处理会话清除
-   */
-  private async handleSessionClear(data: { providerId: string }): Promise<{ success: boolean }> {
-    const success = await this.sessionManager.clearSession(data.providerId)
-    return { success }
-  }
-
-  /**
-   * 处理会话检查
-   */
-  private async handleSessionCheck(data: { providerId: string }): Promise<SessionCheckResponse> {
-    const cookieCount = await this.sessionManager.getCookieCount(data.providerId)
-    return {
-      hasCookies: cookieCount > 0,
-      cookieCount
-    }
-  }
-
-  private getStorageDir(): string {
-    const dir = join(app.getPath('userData'), 'app-storage')
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true })
-    }
-    return dir
-  }
-
-  private async executeInWebViewContainer(webviewId: string, script: string): Promise<any> {
-    const mainWindow = this.windowManager.getMainWindow()
-    if (!mainWindow) throw new Error('Main window not found')
-
-    const views = mainWindow.getBrowserViews()
-    let targetWebContents: Electron.WebContents | null = null
-
-    for (const view of views) {
-      const wc = view.webContents
-      try {
-        const elementId = await wc.executeJavaScript(
-          `document.querySelector('[data-webview-id="${webviewId}"]')?.id || document.querySelector('webview')?.id || ''`
-        )
-        if (elementId) {
-          targetWebContents = wc
-          break
-        }
-      } catch {
-        // Not this view
-      }
-    }
-
-    if (!targetWebContents) {
-      for (const view of views) {
-        try {
-          const result = await view.webContents.executeJavaScript(script)
-          return result
-        } catch {
-          continue
-        }
-      }
-      throw new Error(`WebView ${webviewId} not found`)
-    }
-
-    return targetWebContents.executeJavaScript(script)
-  }
-
-  /**
-   * 读取存储文件
-   * 兼容旧版扁平对象格式；解析失败直接抛出，由调用方返回错误
-   */
-  private readStorageFile(filePath: string): StorageFile {
-    if (!existsSync(filePath)) {
-      return { version: STORAGE_VERSION, values: {} }
-    }
-
-    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf-8'))
-
-    if (isRecordValue(parsed) && isRecordValue(parsed.values)) {
-      return {
-        version: typeof parsed.version === 'number' ? parsed.version : STORAGE_VERSION,
-        values: parsed.values
-      }
-    }
-
-    return {
-      version: STORAGE_VERSION,
-      values: isRecordValue(parsed) ? parsed : {}
-    }
-  }
-
-  /**
-   * 原子写入存储文件，避免进程中断留下半截 JSON
-   */
-  private writeStorageFile(filePath: string, data: StorageFile): void {
-    const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
-
-    try {
-      writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8')
-      renameSync(tempPath, filePath)
-    } catch (error) {
-      try {
-        if (existsSync(tempPath)) unlinkSync(tempPath)
-      } catch {
-        // 清理临时文件失败时保留原始错误
-      }
-      throw error
-    }
-  }
-
-  /**
-   * 处理存储获取
-   */
-  private async handleStorageGet(data: StorageRequest): Promise<StorageResponse> {
-    try {
-      const namespace = data.namespace || 'default'
-      const filePath = join(this.getStorageDir(), `${namespace}.json`)
-      const { version, values } = this.readStorageFile(filePath)
-
-      return {
-        value: data.key ? (values[data.key] ?? null) : values,
-        success: true,
-        version
-      }
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
-    }
-  }
-
-  /**
-   * 处理存储设置
-   * 主进程单线程执行同步读写，IPC 调用之间不会交错
-   */
-  private async handleStorageSet(data: StorageRequest): Promise<StorageResponse> {
-    try {
-      const namespace = data.namespace || 'default'
-      const filePath = join(this.getStorageDir(), `${namespace}.json`)
-      const file = this.readStorageFile(filePath)
-
-      if (data.key) {
-        file.values[data.key] = data.value
-      } else if (isRecordValue(data.value)) {
-        Object.assign(file.values, data.value)
-      } else {
-        throw new Error('storage:set 需要 key 或对象类型的 value')
-      }
-
-      this.writeStorageFile(filePath, file)
-      return { success: true, version: file.version }
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
-    }
-  }
-
-  /**
-   * 处理存储删除
-   */
-  private async handleStorageDelete(data: StorageRequest): Promise<StorageResponse> {
-    try {
-      const namespace = data.namespace || 'default'
-      const filePath = join(this.getStorageDir(), `${namespace}.json`)
-
-      if (!existsSync(filePath)) {
-        return { success: true }
-      }
-
-      if (data.key) {
-        const file = this.readStorageFile(filePath)
-        delete file.values[data.key]
-        this.writeStorageFile(filePath, file)
-        return { success: true, version: file.version }
-      }
-
-      unlinkSync(filePath)
-      return { success: true }
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
-    }
-  }
-
-  /**
-   * 处理存储清除
-   */
-  private async handleStorageClear(data: { namespace?: string }): Promise<StorageResponse> {
-    try {
-      const storageDir = this.getStorageDir()
-      if (data.namespace) {
-        const filePath = join(storageDir, `${data.namespace}.json`)
-        if (existsSync(filePath)) unlinkSync(filePath)
-      } else {
-        const files = readdirSync(storageDir)
-        for (const f of files) {
-          if (f.endsWith('.json')) unlinkSync(join(storageDir, f))
-        }
-      }
-      return { success: true }
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' }
-    }
-  }
-
-  /**
-   * 处理设置获取
-   */
-  private async handleSettingsGet(_data: SettingsRequest): Promise<SettingsResponse> {
-    // 实现设置获取逻辑
-    return {
-      settings: {},
-      success: true
-    }
-  }
-
-  /**
-   * 处理设置设置
-   */
-  private async handleSettingsSet(_data: SettingsRequest): Promise<SettingsResponse> {
-    // 实现设置设置逻辑
-    return {
-      success: true
-    }
-  }
-
-  /**
-   * 处理设置重置
-   */
-  private async handleSettingsReset(_data: { section?: string }): Promise<SettingsResponse> {
-    // 实现设置重置逻辑
-    return {
-      success: true
-    }
-  }
-
-  /**
-   * 处理性能指标获取
-   */
-  private async handlePerformanceGetMetrics(): Promise<PerformanceMetricsResponse> {
-    const { app } = require('electron')
-    const metrics: Electron.ProcessMetric[] = app.getAppMetrics()
-
-    return {
-      cpu: {
-        usage: metrics.reduce(
-          (sum: number, metric: Electron.ProcessMetric) => sum + (metric.cpu?.percentCPUUsage || 0),
-          0
-        ),
-        timestamp: new Date()
-      },
-      memory: {
-        used: metrics.reduce(
-          (sum: number, metric: Electron.ProcessMetric) => sum + (metric.memory?.workingSetSize || 0),
-          0
-        ),
-        total: require('os').totalmem(),
-        percentage: 0,
-        timestamp: new Date()
-      },
-      webviews: {}
-    }
-  }
-
-  /**
-   * 处理错误报告
-   */
-  private handleErrorReport(data: ErrorReportRequest): void {
-    this.log('Error reported:', data)
-    this.emit('error-reported', data)
-  }
-
-  /**
-   * 处理消息接收
-   */
-  private handleMessageReceived(data: { messageId: string; providerId: string; content: string }): void {
-    this.emit('message-received', data)
-  }
-
-  /**
-   * 处理消息错误
-   */
-  private handleMessageError(data: { messageId: string; providerId: string; error: string }): void {
-    this.emit('message-error', data)
-  }
-
-  /**
-   * 处理WebView代理设置
-   */
-  private async handleWebViewSetProxy(data: {
-    webviewId: string
-    proxyRules: string
-    enabled: boolean
-  }): Promise<{ success: boolean; error?: string }> {
-    try {
-      this.log(`Setting proxy for webview ${data.webviewId}: ${data.proxyRules}`)
-
-      // 获取webview对应的session - 使用providerId而不是webviewId
-      // 首先需要从webviewId映射到providerId
-      let providerId = data.webviewId.replace('webview-', '')
-
-      // 对于总结模式的provider（id格式为summary-{originalId}），使用原始provider的session
-      if (providerId.startsWith('summary-')) {
-        providerId = providerId.replace('summary-', '')
-        this.log('[IPC] Detected summary provider, using original provider session:', providerId)
-      }
-
-      // 检查会话是否存在，如果不存在则创建
-      let session = this.sessionManager.getSession(providerId)
-      if (!session) {
-        this.log(`Session not found for webview: ${data.webviewId}, creating new session...`)
-        session = await this.sessionManager.createProviderSession(providerId)
-      }
-
-      if (data.enabled) {
-        // 设置代理
-        await session.setProxy({
-          proxyRules: data.proxyRules
-        })
-        this.log(`Proxy set successfully for webview ${data.webviewId}`)
-      } else {
-        // 禁用代理，使用直连
-        await session.setProxy({
-          proxyRules: 'direct://'
-        })
-        this.log(`Proxy disabled for webview ${data.webviewId}`)
-      }
-
-      return { success: true }
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error'
-      this.log(`Failed to set proxy for webview ${data.webviewId}:`, errorMessage)
-      return {
-        success: false,
-        error: errorMessage
-      }
-    }
-  }
-
-  /**
-   * 处理AI状态监控启动
-   */
-  private async handleAIStatusStartMonitoring(
-    data: AIStatusStartMonitoringRequest
-  ): Promise<AIStatusStartMonitoringResponse> {
-    try {
-      this.log(`Starting AI status monitoring for webview ${data.webviewId}, provider ${data.providerId}`)
-
-      const mainWindow = this.windowManager.getMainWindow()
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        throw new Error('Main window not available')
-      }
-      // chatgpt网页有较强的爬虫检测机制，不宜频繁执行js
-      if (data.providerId === 'chatgpt') {
-        return { success: false }
-      }
-      // 获取为特定provider定制的状态监控脚本
-      const statusMonitorScript = getStatusMonitorScript(data.providerId)
-
-      // 在webview中执行该脚本
-      const script = `
-        (async function() {
-          try {
-            const webviewElement = document.querySelector('#${data.webviewId}-element');
-            if (!webviewElement) {
-              console.error('[AI Status Monitor] WebView element not found:', '${data.webviewId}');
-              return false;
-            }
-            await webviewElement.executeJavaScript(${JSON.stringify(statusMonitorScript)});
-            return true;
-          } catch (error) {
-            console.error('[AI Status Monitor] Error in status monitoring script execution:', error);
-            return false;
-          }
-        })()
-      `
-
-      const result = await mainWindow.webContents.executeJavaScript(script)
-
-      if (result) {
-        this.log(`AI status monitoring started successfully for ${data.webviewId}`)
-        return { success: true }
-      }
-      throw new Error('Failed to start AI status monitoring script.')
-    } catch (error) {
-      this.log(`Failed to start AI status monitoring for ${data.webviewId}:`, error)
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      }
-    }
-  }
-
-  /**
-   * 处理AI状态监控停止
-   */
-  private async handleAIStatusStopMonitoring(
-    data: { providerId: string }
-  ): Promise<{ success: boolean; error?: string }> {
-    try {
-      this.log(`Stopping AI status monitoring for provider ${data.providerId}`)
-
-      // 清理监听器
-      if (this.aiStatusMonitorListeners) {
-        Object.keys(this.aiStatusMonitorListeners).forEach((webviewId) => {
-          if (webviewId.includes(data.providerId)) {
-            const mainWindow = this.windowManager.getMainWindow()
-            const listener = this.aiStatusMonitorListeners?.[webviewId]
-            if (mainWindow && !mainWindow.isDestroyed() && listener) {
-              mainWindow.webContents.off('ipc-message', listener)
-            }
-            if (this.aiStatusMonitorListeners) {
-              delete this.aiStatusMonitorListeners[webviewId]
-            }
-          }
-        })
-      }
-
-      this.log(`AI status monitoring stopped for provider ${data.providerId}`)
-      return { success: true }
-    } catch (error) {
-      this.log(`Failed to stop AI status monitoring for ${data.providerId}:`, error)
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Unknown error'
-      }
-    }
-  }
-
-  /**
-   * 处理获取当前AI状态
-   */
-  private async handleAIStatusGetCurrent(
-    data: { providerId: string }
-  ): Promise<AIStatusInfo> {
-    try {
-      this.log(`Getting current AI status for provider ${data.providerId}`)
-
-      // 这里可以查询当前状态，暂时返回默认状态
-      const defaultStatus: AIStatusInfo = {
-        providerId: data.providerId,
-        status: 'waiting_input',
-        timestamp: Date.now()
-      }
-
-      return defaultStatus
-    } catch (error) {
-      this.log(`Failed to get current AI status for ${data.providerId}:`, error)
-      throw error
-    }
-  }
-
-  /**
-   * 生成唯一ID
-   */
-  private generateId(): string {
-    return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
-  }
-
-  private log(message: string, data?: any): void {
+  private log(message: string, data?: unknown): void {
     if (this.config.enableLogging) {
-      console.log(`[IPCHandler] ${message}`, data || '')
+      logger.debug(`[IPCHandler] ${message}`, data ?? '')
     }
   }
 
   destroy(): void {
-    ipcMain.removeHandler('get-app-version')
-    ipcMain.removeHandler('get-system-info')
-    ipcMain.removeHandler('minimize-window')
-    ipcMain.removeHandler('close-window')
-    ipcMain.removeHandler('maximize-window')
-    ipcMain.removeHandler('unmaximize-window')
-    ipcMain.removeHandler('is-maximized')
-    ipcMain.removeHandler('send-message-to-webview')
-    ipcMain.removeHandler('refresh-webview')
-    ipcMain.removeHandler('refresh-all-webviews')
-    ipcMain.removeHandler('load-webview')
-    ipcMain.removeHandler('open-file-dialog')
-    ipcMain.removeHandler('file:read')
-    ipcMain.removeHandler('file:upload-to-webview')
-    this.invokeHandlers.forEach((_, channel) => {
+    this.statusMonitorManager.destroy()
+
+    for (const channel of this.invokeChannels) {
       ipcMain.removeHandler(channel)
-    })
-    this.messageHandlers.forEach((_, channel) => {
+    }
+    for (const channel of this.rawInvokeChannels) {
+      ipcMain.removeHandler(channel)
+    }
+    for (const channel of this.sendChannels) {
       ipcMain.removeAllListeners(channel)
-    })
-    this.requestMap.forEach(({ timeout }) => {
-      clearTimeout(timeout)
-    })
-    this.requestMap.clear()
-    this.invokeHandlers.clear()
-    this.messageHandlers.clear()
+    }
+    for (const channel of this.rawOnChannels) {
+      ipcMain.removeAllListeners(channel)
+    }
+
+    this.invokeChannels.clear()
+    this.rawInvokeChannels.clear()
+    this.sendChannels.clear()
+    this.rawOnChannels.clear()
     this.removeAllListeners()
     this.log('IPC handler destroyed')
   }
-}
-
-const MIME_MAP: Record<string, string> = {
-  '.txt': 'text/plain',
-  '.md': 'text/markdown',
-  '.csv': 'text/csv',
-  '.json': 'application/json',
-  '.xml': 'text/xml',
-  '.html': 'text/html',
-  '.js': 'text/javascript',
-  '.ts': 'text/typescript',
-  '.jsx': 'text/javascript',
-  '.tsx': 'text/typescript',
-  '.css': 'text/css',
-  '.scss': 'text/x-scss',
-  '.py': 'text/x-python',
-  '.java': 'text/x-java-source',
-  '.c': 'text/x-c',
-  '.cpp': 'text/x-c++src',
-  '.h': 'text/x-chdr',
-  '.go': 'text/x-go',
-  '.rs': 'text/x-rust',
-  '.rb': 'text/x-ruby',
-  '.php': 'text/x-php',
-  '.sh': 'text/x-shellscript',
-  '.bat': 'text/x-bat',
-  '.ps1': 'text/x-powershell',
-  '.sql': 'text/x-sql',
-  '.yaml': 'text/yaml',
-  '.yml': 'text/yaml',
-  '.toml': 'text/x-toml',
-  '.ini': 'text/x-ini',
-  '.env': 'text/plain',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.bmp': 'image/bmp',
-  '.pdf': 'application/pdf',
-  '.doc': 'application/msword',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xls': 'application/vnd.ms-excel',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.ppt': 'application/vnd.ms-powerpoint',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  '.zip': 'application/zip',
-  '.tar': 'application/x-tar',
-  '.gz': 'application/gzip',
-  '.rar': 'application/x-rar-compressed',
-  '.7z': 'application/x-7z-compressed'
-}
-
-function getMimeType(ext: string): string {
-  return MIME_MAP[ext] || 'application/octet-stream'
 }

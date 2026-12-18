@@ -13,8 +13,11 @@
  * @returns 对应的JavaScript脚本字符串
  */
 
+import type { ProviderId } from '../types'
+import { getProviderScript } from './shared'
+
 export function getLoginCheckScript(providerId: string): string {
-  const scripts: Record<string, string> = {
+  const scripts: Record<ProviderId, string> = {
     kimi: `
       // 检查是否存在用户头像或登录相关元素
       !!(document.querySelector("[class='user-name']") && 
@@ -51,29 +54,6 @@ export function getLoginCheckScript(providerId: string): string {
           return text === '登录' || text === '立即登录';
         })
     `,
-    copilot: `
-      // 检查Copilot的登录状态: 被重定向到 Microsoft 登录页时视为未登录；否则仅当存在可见 Sign in 入口时判定未登录
-      // 旧判定用 [class*="sign-in"] 子串匹配，会命中隐藏元素导致永远显示未登录
-      (function () {
-        if (/login\\.live\\.com|login\\.microsoftonline\\.com/.test(location.hostname)) return false;
-        var pwd = document.querySelector('input[type="password"], input[type="email"]');
-        if (pwd) {
-          var pr = pwd.getBoundingClientRect();
-          if (pr.width > 0 && pr.height > 0) return false;
-        }
-        var candidates = document.querySelectorAll('button, a, [role="button"], [data-testid*="sign-in"]');
-        for (var i = 0; i < candidates.length; i++) {
-          var el = candidates[i];
-          if (!el.getClientRects || el.getClientRects().length === 0) continue;
-          var label = el.getAttribute('aria-label') || '';
-          var text = (el.textContent || '').trim();
-          if (label.indexOf('Sign in') !== -1 || text === 'Sign in' || text === 'Sign In' || text === '登录') {
-            return false;
-          }
-        }
-        return true;
-      })()
-    `,
     glm: `
       // 检查GLM的登录状态: 登录按钮/手机号表单可见即未登录；否则读 vuex 用户信息，最后回退 cookie
       (function () {
@@ -100,18 +80,6 @@ export function getLoginCheckScript(providerId: string): string {
       !(document.querySelector('.agent-dialogue__tool__login') && 
       (document.querySelector('.agent-dialogue__tool__login').textContent === '登录'))
     `,
-    miromind: `
-      // 检查miromind的登录状态: 优先读 zustand 持久化的 token，回退到侧边栏 DOM
-      // 未登录时 header 不渲染 Sign in 按钮（藏在 More options 弹层里），旧的按钮文本判定会永远返回已登录
-      (function () {
-        try {
-          var raw = localStorage.getItem("mirage-auth-store");
-          var state = raw ? (JSON.parse(raw).state || {}) : {};
-          if (state.token) return true;
-        } catch (e) {}
-        return !!document.querySelector("[data-sidebar]");
-      })()
-    `,
     gemini: `
       !!document.querySelector('.gb_be')
     `,
@@ -119,12 +87,14 @@ export function getLoginCheckScript(providerId: string): string {
       !!document.querySelector('[alt="Profile image"]')
     `,
     mimo: `
-      !Array.from(document.querySelectorAll('[type="button"]'))
-                   .some(btn => btn.textContent.trim() === '立即登录');
+      // 新版 mimo.mi.com 未登录时渲染「立即登录」，登录后该按钮不再存在
+      !Array.from(document.querySelectorAll('button, [role="button"]'))
+        .some(function (el) { return (el.textContent || '').trim() === '立即登录'; })
     `
   }
 
-  const defaultScript = scripts[providerId] || 'false'
+  const scriptGenerator = getProviderScript(scripts, providerId)
+  const defaultScript = scriptGenerator || 'false'
 
   return defaultScript
 }

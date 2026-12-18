@@ -377,193 +377,41 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
 import { ScaleToOriginal, DocumentCopy, View } from '@element-plus/icons-vue'
-import { marked } from 'marked'
-import { ElMessage } from 'element-plus'
-import { useChatStore } from '../../stores'
-import { getLastMessageScript } from '../../utils/GetLLMLastMessage'
+import { renderMarkdown as renderMarkdownHtml } from '../../utils/markdown'
+import { useComparisonPanel } from '../../composables/useComparisonPanel'
 
-interface ResponseData {
-  providerId: string
-  providerName: string
-  icon: string
-  content: string
-  success: boolean
-}
-
-const chatStore = useChatStore()
-
-const responses = ref<ResponseData[]>([])
-const isCollecting = ref(false)
-const collectProgress = ref(0)
-const collectMessage = ref('')
-const lastQuery = ref('')
-const viewMode = ref<'card' | 'table' | 'diff'>('card')
-const diffLeft = ref('')
-const diffRight = ref('')
-const fullContentVisible = ref(false)
-const fullContentTitle = ref('')
-const fullContentHtml = ref('')
-
-const loggedInProviders = computed(() => chatStore.providers.filter((p) => p.isLoggedIn))
+const {
+  responses,
+  isCollecting,
+  collectProgress,
+  collectMessage,
+  lastQuery,
+  viewMode,
+  diffLeft,
+  diffRight,
+  fullContentVisible,
+  fullContentTitle,
+  fullContentHtml,
+  loggedInProviders,
+  getIcon,
+  getName,
+  getContent,
+  openFullContent,
+  handleCopyContent,
+  handleGoToModel,
+  handleCollect,
+  handleExport,
+  handleClear
+} = useComparisonPanel()
 
 /** 渲染Markdown */
-const renderMarkdown = (text: string): string => {
-  if (!text) return '<span class="empty-text">无内容</span>'
-  try {
-    return marked.parse(text, { breaks: true, gfm: true }) as string
-  } catch {
-    return text.replace(/\n/g, '<br>')
-  }
-}
+const renderMarkdown = (text: string): string =>
+  renderMarkdownHtml(text, '<span class="empty-text">无内容</span>')
 
-const getIcon = (id: string) => responses.value.find((r) => r.providerId === id)?.icon || ''
-const getName = (id: string) => responses.value.find((r) => r.providerId === id)?.providerName || ''
-const getContent = (id: string) => responses.value.find((r) => r.providerId === id)?.content || ''
-
-const handleIconError = (e: Event) => {
+const handleIconError = (e: Event): void => {
   const img = e.target as HTMLImageElement
   img.style.display = 'none'
-}
-
-const openFullContent = (resp: any) => {
-  fullContentTitle.value = `${resp.providerName} - 完整回答`
-  fullContentHtml.value = renderMarkdown(resp.content)
-  fullContentVisible.value = true
-}
-
-/** 复制内容到剪贴板 */
-const handleCopyContent = async(content: string, providerName?: string) => {
-  try {
-    await navigator.clipboard.writeText(content)
-    ElMessage.success(`${providerName ? `${providerName}的` : ''}回答已复制到剪贴板`)
-  } catch {
-    const textarea = document.createElement('textarea')
-    textarea.value = content
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    document.execCommand('copy')
-    document.body.removeChild(textarea)
-    ElMessage.success(`${providerName ? `${providerName}的` : ''}回答已复制到剪贴板`)
-  }
-}
-
-/** 跳转到对应模型的对话卡片 */
-const handleGoToModel = (providerId: string) => {
-  const cardElement = document.querySelector(`[data-provider-id="${providerId}"]`)
-  if (cardElement) {
-    cardElement.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    cardElement.classList.add('highlight-flash')
-    setTimeout(() => cardElement.classList.remove('highlight-flash'), 2000)
-  }
-}
-
-/** 收集各模型回答 */
-const handleCollect = async() => {
-  const providers = loggedInProviders.value
-  if (providers.length < 2) {
-    ElMessage.warning('至少需要2个已登录的模型')
-    return
-  }
-
-  isCollecting.value = true
-  collectProgress.value = 0
-  collectMessage.value = '正在收集各模型回答...'
-  responses.value = []
-
-  // 获取最近发送的消息
-  lastQuery.value = chatStore.currentMessage || ''
-
-  let collected = 0
-  for (const provider of providers) {
-    collectMessage.value = `正在收集 ${provider.name} 的回答...`
-    try {
-      const script = getLastMessageScript(provider.id)
-      if (!script) {
-        responses.value.push({
-          providerId: provider.id,
-          providerName: provider.name,
-          icon: provider.icon,
-          content: '[该平台暂不支持内容提取]',
-          success: false
-        })
-        collected++
-        collectProgress.value = Math.round((collected / providers.length) * 100)
-        continue
-      }
-
-      const result = await Promise.race([
-        window.electronAPI.executeScriptInWebView(provider.webviewId, script),
-        new Promise<never>((_resolve, reject) => {
-          setTimeout(() => reject(new Error('超时')), 10000)
-        })
-      ])
-
-      let content = ''
-      if (typeof result === 'string') {
-        content = result
-      } else if (result && typeof result === 'object') {
-        content = result.result || result.content || ''
-      }
-
-      responses.value.push({
-        providerId: provider.id,
-        providerName: provider.name,
-        icon: provider.icon,
-        content: content.trim() || '[未获取到内容]',
-        success: !!content.trim()
-      })
-    } catch (error) {
-      responses.value.push({
-        providerId: provider.id,
-        providerName: provider.name,
-        icon: provider.icon,
-        content: '[提取失败]',
-        success: false
-      })
-    }
-    collected++
-    collectProgress.value = Math.round((collected / providers.length) * 100)
-  }
-
-  // 设置diff默认值
-  if (responses.value.length >= 2) {
-    diffLeft.value = responses.value[0].providerId
-    diffRight.value = responses.value[1].providerId
-  }
-
-  isCollecting.value = false
-  collectMessage.value = ''
-
-  const successCount = responses.value.filter((r) => r.success).length
-  if (successCount > 0) {
-    ElMessage.success(`成功收集 ${successCount}/${providers.length} 个模型的回答`)
-  } else {
-    ElMessage.warning('未能获取任何模型的回答')
-  }
-}
-
-const handleExport = () => {
-  if (responses.value.length === 0) return
-  const content = responses.value
-    .map((r) => `## ${r.providerName}\n\n${r.content}`)
-    .join('\n\n---\n\n')
-  const header = `# 多模型回答对比\n\n**问题**: ${lastQuery.value}\n**时间**: ${new Date().toLocaleString()}\n\n---\n\n`
-  const blob = new Blob([header + content], { type: 'text/markdown' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `comparison_${Date.now()}.md`
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-const handleClear = () => {
-  responses.value = []
-  lastQuery.value = ''
 }
 </script>
 

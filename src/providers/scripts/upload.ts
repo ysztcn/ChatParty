@@ -1,4 +1,6 @@
-import type { UploadFileData } from '../types'
+import type { UploadFileData } from '../../types'
+import type { ProviderId } from '../types'
+import { getProviderScript } from './shared'
 
 function getBase64ToFileCode(file: UploadFileData): string {
   return `
@@ -367,7 +369,7 @@ function getGenericUploadScript(file: UploadFileData): string {
 }
 
 export function getFileUploadScript(providerId: string, file: UploadFileData): string {
-  const scripts: Record<string, string> = {
+  const scripts: Record<ProviderId, string> = {
     chatgpt: getChatGPTUploadScript(file),
     gemini: getGenericUploadScript(file),
     deepseek: getDeepSeekUploadScript(file),
@@ -376,13 +378,12 @@ export function getFileUploadScript(providerId: string, file: UploadFileData): s
     qwen: getGenericUploadScript(file),
     grok: getGenericUploadScript(file),
     yuanbao: getYuanBaoUploadScript(file),
-    copilot: getGenericUploadScript(file),
     glm: getGLMUploadScript(file),
-    miromind: getGenericUploadScript(file),
     mimo: getMimoUploadScript(file)
   }
 
-  const defaultScript = scripts[providerId] || getGenericUploadScript(file)
+  const scriptGenerator = getProviderScript(scripts, providerId)
+  const defaultScript = scriptGenerator || getGenericUploadScript(file)
 
   return defaultScript
 }

@@ -1,3 +1,4 @@
+import { logger } from './utils/logger'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
@@ -30,6 +31,6 @@ const bootstrap = async(): Promise<void> => {
 }
 
 bootstrap().catch((error) => {
-  console.error('应用初始化失败:', error)
+  logger.error('应用初始化失败:', error)
   app.mount('#app')
 })

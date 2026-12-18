@@ -22,7 +22,9 @@
     "electron:pack": "node scripts/bump-version.js && node scripts/clean-dist.js && electron-builder",
     "clean": "node scripts/clean-cache.js",
     "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
+    "lint:check": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --ignore-path .gitignore",
     "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run",
     "format": "prettier --write src/"
   },
   "keywords": [
@@ -51,6 +53,7 @@
     "vite": "^5.0.8",
     "vite-plugin-electron": "^0.15.5",
     "vite-plugin-electron-renderer": "^0.14.5",
+    "vitest": "^2.1.9",
     "vue-tsc": "^2.2.12"
   },
   "dependencies": {

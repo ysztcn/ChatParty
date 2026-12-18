@@ -1,3 +1,4 @@
+import { logger } from '../utils/logger'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { CardConfig, GridLayout } from '../types'
@@ -15,6 +16,11 @@ const loadCollapsedState = (key: string): boolean => getConfigValue<boolean>(key
 const saveCollapsedState = (key: string, collapsed: boolean): void => {
   setConfigValue(key, collapsed)
 }
+
+/**
+ * 卡片最大化时与目标屏幕边缘的间距
+ */
+const MAXIMIZE_MARGIN = 16
 
 /**
  * 布局状态管理
@@ -99,6 +105,13 @@ export const useLayoutStore = defineStore('layout', () => {
     const perRow = (availableForGrid - gridSettings.value.gap * (rows - 1)) / rows
     return Math.max(gridSettings.value.minCardHeight, Math.floor(perRow))
   })
+
+  /**
+   * 清空全部卡片布局配置
+   */
+  const resetCardConfigs = (): void => {
+    cardConfigs.value = {}
+  }
 
   /**
    * 初始化卡片配置
@@ -202,36 +215,46 @@ export const useLayoutStore = defineStore('layout', () => {
 
   /**
    * 应用最大化几何（位置与尺寸）
-   * 多屏全屏时主屏需让出顶栏、输入区与状态栏，单窗口与副屏保持原几何
+   * 统一铺满目标屏幕：单屏为整个窗口，多屏全屏为卡片所属屏幕
    */
   const applyMaximizeGeometry = (config: CardConfig): void => {
     const rect = getMaximizeRect(config.providerId)
-    const { fullScreenState, screenCount, primaryIndex } = displayLayout.value
-    const screenIndex = cardScreenIndex.value[config.providerId]
-    const isPrimary = fullScreenState === 2
-      && screenCount > 1
-      && screenIndex === primaryIndex
-    if (isPrimary) {
-      const topOffset = 60 + inputHeight.value
-      const bottomOffset = 32
-      config.position = {
-        x: rect.x + 16,
-        y: rect.y + topOffset + 16
-      }
-      config.size = {
-        width: rect.width - 32,
-        height: Math.max(0, rect.height - topOffset - bottomOffset - 32)
-      }
-      return
-    }
     config.position = {
-      x: rect.x + 16,
-      y: rect.y + 16
+      x: rect.x + MAXIMIZE_MARGIN,
+      y: rect.y + MAXIMIZE_MARGIN
     }
     config.size = {
-      width: rect.width - 32,
-      height: rect.height - 120
+      width: Math.max(0, rect.width - MAXIMIZE_MARGIN * 2),
+      height: Math.max(0, rect.height - MAXIMIZE_MARGIN * 2)
     }
+  }
+
+  /**
+   * 获取卡片所在屏幕索引
+   * 单窗口或非多屏全屏时所有卡片视为同一屏（索引 0）
+   */
+  const getCardScreen = (providerId: string): number => {
+    const { fullScreenState, screenCount } = displayLayout.value
+    if (fullScreenState === 2 && screenCount > 1) {
+      return cardScreenIndex.value[providerId] ?? 0
+    }
+    return 0
+  }
+
+  /**
+   * 按屏幕同步隐藏状态：某屏有卡片最大化时，只隐藏同屏的其他卡片，
+   * 其他屏幕的卡片保持可见（双屏时副屏不会变空白）
+   */
+  const syncHiddenByMaximized = (): void => {
+    const maximizedScreens = new Set<number>()
+    Object.values(cardConfigs.value).forEach((config) => {
+      if (config.isMaximized) {
+        maximizedScreens.add(getCardScreen(config.providerId))
+      }
+    })
+    Object.values(cardConfigs.value).forEach((config) => {
+      config.isHidden = maximizedScreens.has(getCardScreen(config.providerId)) && !config.isMaximized
+    })
   }
 
   /**
@@ -244,19 +267,15 @@ export const useLayoutStore = defineStore('layout', () => {
         applyMaximizeGeometry(config)
       }
     })
+    syncHiddenByMaximized()
   }
 
   /**
-   * 同步输入区高度，并重新应用已最大化卡片的几何
+   * 同步输入区高度（多屏全屏时未最大化卡片的主屏偏移由视图层使用）
    */
   const setInputHeight = (height: number): void => {
     if (inputHeight.value === height) return
     inputHeight.value = height
-    Object.values(cardConfigs.value).forEach((config) => {
-      if (config.isMaximized) {
-        applyMaximizeGeometry(config)
-      }
-    })
   }
 
   /**
@@ -278,12 +297,8 @@ export const useLayoutStore = defineStore('layout', () => {
       applyMaximizeGeometry(config)
       config.zIndex = 1000 // 设置最高z-index
 
-      // 设置其他卡片为隐藏状态（但不销毁WebView）
-      Object.keys(cardConfigs.value).forEach((id) => {
-        if (id !== providerId) {
-          cardConfigs.value[id].isHidden = true // 使用isHidden而不是isVisible
-        }
-      })
+      // 只隐藏同屏的其他卡片（保留其他屏幕的视觉与 WebView）
+      syncHiddenByMaximized()
 
       saveLayoutConfig()
     }
@@ -307,12 +322,7 @@ export const useLayoutStore = defineStore('layout', () => {
         delete config.originalSize
         delete config.originalPosition
 
-        // 显示所有卡片（清除隐藏状态）
-        Object.keys(cardConfigs.value).forEach((id) => {
-          cardConfigs.value[id].isHidden = false
-        })
-
-        // 重新计算布局
+        // 重新计算布局（同时按屏幕刷新隐藏状态）
         recalculateLayout()
         saveLayoutConfig()
       }
@@ -361,7 +371,6 @@ export const useLayoutStore = defineStore('layout', () => {
       const row = Math.floor(index / gridSettings.value.columns)
 
       // 仅更新位置和可见性，size 由视图层负责
-      config.isHidden = false
       config.position = {
         x: col * (cardWidth.value + gridSettings.value.gap) + gridSettings.value.gap,
         y: row * (cardHeight.value + gridSettings.value.gap) + gridSettings.value.gap
@@ -385,6 +394,7 @@ export const useLayoutStore = defineStore('layout', () => {
         config.size.height = cardHeight.value
       }
     })
+    syncHiddenByMaximized()
     saveLayoutConfig()
   }
 
@@ -407,7 +417,7 @@ export const useLayoutStore = defineStore('layout', () => {
    */
   const resetLayout = (): void => {
     const providerIds = Object.keys(cardConfigs.value)
-    cardConfigs.value = {}
+    resetCardConfigs()
     initializeCardConfigs(providerIds)
   }
 
@@ -422,7 +432,7 @@ export const useLayoutStore = defineStore('layout', () => {
       }
       setConfigValue('chatallai_layout_config', config)
     } catch (error) {
-      console.error('Failed to save layout config:', error)
+      logger.error('Failed to save layout config:', error)
     }
   }
 
@@ -446,12 +456,9 @@ export const useLayoutStore = defineStore('layout', () => {
             gridSettings.value.columns = 2
           }
         }
-        console.log('成功加载布局配置:', config.gridSettings)
-      } else {
-        console.log('未找到保存的布局配置，使用默认设置')
       }
     } catch (error) {
-      console.error('Failed to load layout config:', error)
+      logger.error('Failed to load layout config:', error)
     }
   }
 
@@ -529,6 +536,7 @@ export const useLayoutStore = defineStore('layout', () => {
     availableHeight,
     cardWidth,
     cardHeight,
+    resetCardConfigs,
     initializeCardConfigs,
     updateCardPosition,
     updateCardSize,

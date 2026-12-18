@@ -2,7 +2,7 @@
 
 ## 项目概述
 
-一个基于 Electron + Vue3 + TypeScript 构建的桌面应用程序，让用户可以在单一界面同时与多个 AI 模型对话，实现高效的多模型对比和协作。支持 DeepSeek、豆包、通义千问、Kimi、Grok、Copilot、GLM、元宝、MiroThinker、Gemini、ChatGPT、Mimo 等主流 AI 模型。
+一个基于 Electron + Vue3 + TypeScript 构建的桌面应用程序，让用户可以在单一界面同时与多个 AI 模型对话，实现高效的多模型对比和协作。支持 DeepSeek、豆包、通义千问、Kimi、Grok、智谱、元宝、Gemini、ChatGPT、Mimo 等主流 AI 模型。
 
 ### 主界面预览
 
@@ -47,13 +47,11 @@
 | 通义千问 | 阿里云 | qianwen.com |
 | Kimi | 月之暗面 | kimi.com |
 | Grok | xAI | grok.com |
-| Copilot | 微软 | copilot.microsoft.com |
-| GLM | 智谱AI | chatglm.cn |
+| 智谱 | 智谱AI | chatglm.cn |
 | 元宝 | 腾讯 | yuanbao.tencent.com |
-| MiroThinker | MiroMind | miromind.ai |
 | Gemini | Google | gemini.google.com |
 | ChatGPT | OpenAI | chatgpt.com |
-| Mimo | 小米 | aistudio.xiaomimimo.com |
+| Mimo | 小米 | mimo.mi.com |
 
 ## 快速开始
 

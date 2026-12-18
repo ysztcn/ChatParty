@@ -44,14 +44,16 @@
 </template>
 
 <script setup lang="ts">
+import { logger } from '../../utils/logger'
 import {
   ref, computed, onMounted, onUnmounted, watch
 } from 'vue'
 import { Loading, Warning } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import type { AIProvider, LoginStatus } from '@/types'
-import { getSendMessageScript } from '@/utils/MessageScripts.ts'
-import { getLoginCheckScript } from '@/utils/LoginCheckScripts.ts'
+import { getSendMessageScript } from '@/providers/scripts/send'
+import { getLoginCheckScript } from '@/providers/scripts/loginCheck'
+import { getProviderCapabilities, resolveOriginalProviderId } from '@/providers/registry'
 import { getConfigValue } from '@/utils/configStorage'
 
 // Props
@@ -91,18 +93,18 @@ const loginCheckTimer = ref<NodeJS.Timeout | null>(null)
 const isInitialLoad = ref(true)
 const currentUrl = ref('')
 
+// 页面加载完成后的稳定期复查定时器：SPA 首屏渲染慢，首次检测会把已登录误判为未登录
+const settleCheckTimers: ReturnType<typeof setTimeout>[] = []
+const SETTLE_CHECK_DELAYS = [1000, 2500, 5000, 9000, 15000, 22000]
+const SETTLE_FINAL_DELAY = 30000
+
 // 计算属性
 const webviewId = computed(() => `webview-${props.provider.id}`)
 
 // 计算原始 providerId（处理 summary- 前缀）
-const originalProviderId = computed(() => {
-  let providerId = props.provider.id
-  // 对于总结模型，使用原模型的 providerId
-  if (providerId.startsWith('summary-')) {
-    providerId = providerId.replace('summary-', '')
-  }
-  return providerId
-})
+const originalProviderId = computed(() => resolveOriginalProviderId(props.provider.id))
+
+const capabilities = computed(() => getProviderCapabilities(originalProviderId.value))
 
 // 计算 partition - 对于总结模型，使用原模型的 partition
 const partition = computed(() => `persist:${originalProviderId.value}`)
@@ -111,11 +113,9 @@ const partition = computed(() => `persist:${originalProviderId.value}`)
  * 创建WebView元素
  */
 const createWebView = async(): Promise<void> => {
-  console.log(`Creating WebView for ${props.provider.name}`)
-
   const container = document.getElementById(webviewId.value)
   if (!container) {
-    console.error(`WebView container not found: ${webviewId.value}`)
+    logger.error(`WebView container not found: ${webviewId.value}`)
     return
   }
 
@@ -146,16 +146,13 @@ const createWebView = async(): Promise<void> => {
     try {
       const preloadPath = await window.electronAPI.getPreloadPath('webview-preload.js')
       webview.setAttribute('preload', `file://${preloadPath}`)
-      console.log(`Preload script set for ${props.provider.name}: file://${preloadPath}`)
     } catch (e) {
-      console.error('Failed to get preload path:', e)
+      logger.error('Failed to get preload path:', e)
     }
   }
 
   // 加载前先应用代理配置，避免页面先以其他出口IP完成加载与验证再切换代理
   await applyStoredProxy()
-
-  console.log(`WebView created for ${props.provider.name}, URL: ${props.provider.url}`)
 
   // 绑定事件（在插入DOM前绑定，避免did-attach等早期事件在appendChild时触发而丢失）
   bindWebViewEvents(webview)
@@ -170,10 +167,10 @@ const createWebView = async(): Promise<void> => {
  * Gemini与Grok使用固定UA，与主进程会话伪装一致；其他provider移除Electron标识
  */
 const getUserAgent = (): string => {
-  if (originalProviderId.value === 'gemini') {
+  if (capabilities.value.sessionProfile === 'gemini') {
     return GEMINI_USER_AGENT
   }
-  if (originalProviderId.value === 'grok') {
+  if (capabilities.value.sessionProfile === 'grok') {
     return GROK_USER_AGENT
   }
   const baseUA = navigator.userAgent
@@ -213,7 +210,6 @@ const applyStoredProxy = async(): Promise<void> => {
     proxyRules,
     enabled: config.enabled === true
   })
-  console.log(`Applied proxy before load for ${props.provider.name}: ${proxyRules}`)
 }
 
 /**
@@ -264,10 +260,10 @@ const UA_DATA_SPOOF_SCRIPT = `(() => {
 
 const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
   // Grok：导航完成后在主世界注入UA与brands修正（webContents UA由主进程web-contents-created统一设置）
-  if (originalProviderId.value === 'grok') {
+  if (capabilities.value.sessionProfile === 'grok') {
     webview.addEventListener('did-navigate', () => {
       webview.executeJavaScript(UA_DATA_SPOOF_SCRIPT).catch((e) => {
-        console.error(`UA spoof injection failed for ${props.provider.name}:`, e)
+        logger.error(`UA spoof injection failed for ${props.provider.name}:`, e)
       })
     })
   }
@@ -275,7 +271,6 @@ const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
   // 页面开始加载
   webview.addEventListener('did-start-loading', () => {
     const isSignificant = isInitialLoad.value
-    console.log(`${props.provider.name} did-start-loading, significant: ${isSignificant}, URL: ${webview.src}`)
 
     // 只有在初始加载或URL发生重大变化时才显示加载状态
     if (isSignificant) {
@@ -294,7 +289,6 @@ const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
     currentUrl.value = newUrl
 
     const isSignificant = wasInitialLoad
-    console.log(`${props.provider.name} did-finish-load, significant: ${isSignificant}, URL: ${newUrl}`)
 
     // 只有在初始加载或重大导航时才更新加载状态
     if (isSignificant) {
@@ -304,8 +298,10 @@ const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
       emit('loading', false)
       emit('ready')
 
-      // 检查登录状态
-      checkLoginStatus()
+      // 检查登录状态，并在首屏渲染完成后再复查几次（SPA 首屏渲染慢）
+      // 首次检测按稳定期处理：分区已有数据的「待验证」不会被过早的未登录判定覆盖
+      checkLoginStatus(true)
+      scheduleSettleChecks()
 
       // 设置定期检查登录状态（每60秒，页面不可见时跳过）
       if (!loginCheckTimer.value) {
@@ -339,7 +335,6 @@ const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
 
   // URL变化
   webview.addEventListener('will-navigate', (event) => {
-    console.log(`${props.provider.name} navigating to: ${event.url}`)
     emit('url-changed', event.url)
   })
 
@@ -356,39 +351,62 @@ const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
   webview.addEventListener('console-message', (event) => {
     if (event.level === 0) {
       // 错误级别
-      console.error(`WebView Console [${props.provider.name}]:`, event.message)
+      logger.error(`WebView Console [${props.provider.name}]:`, event.message)
     }
   })
 }
 
 /**
+ * 页面加载后安排多次复查：SPA 首屏渲染慢，一次性检测容易误判为未登录
+ */
+const clearSettleChecks = (): void => {
+  settleCheckTimers.forEach((timer) => clearTimeout(timer))
+  settleCheckTimers.length = 0
+}
+
+const scheduleSettleChecks = (): void => {
+  clearSettleChecks()
+  SETTLE_CHECK_DELAYS.forEach((delay) => {
+    settleCheckTimers.push(setTimeout(() => { checkLoginStatus(true) }, delay))
+  })
+  settleCheckTimers.push(setTimeout(() => { checkLoginStatus(false) }, SETTLE_FINAL_DELAY))
+}
+
+/**
  * 检查登录状态
  */
-const checkLoginStatus = async(): Promise<void> => {
+const checkLoginStatus = async(settling = false): Promise<void> => {
   if (!webviewElement.value) return
 
   try {
     let status: LoginStatus = 'logged-out'
 
-    if (props.provider.id === 'chatgpt') {
-      // chatgpt 会检测频繁的脚本执行，改用主进程查询分区 Cookie 判断
+    if (capabilities.value.loginCheckViaSession) {
+      // 会话检测型站点会检测频繁的脚本执行，改用主进程查询分区 Cookie 判断
       const result = await window.electronAPI.checkSession({ providerId: originalProviderId.value })
       status = result.hasCookies ? 'logged-in' : 'logged-out'
     } else {
-      // 对于总结模式的provider（id格式为summary-{originalId}），使用原始provider的登录检测脚本
-      const providerId = props.provider.id.startsWith('summary-')
-        ? props.provider.id.replace('summary-', '')
-        : props.provider.id
-      const loginCheckScript = getLoginCheckScript(providerId)
+      const loginCheckScript = getLoginCheckScript(originalProviderId.value)
       const result = await webviewElement.value.executeJavaScript(loginCheckScript)
       status = result ? 'logged-in' : 'logged-out'
     }
 
     if (status !== props.provider.loginStatus) {
+      // 稳定期内已标记「待验证」时，不因过早的未登录判定而闪回未登录，等复查确认
+      if (settling && status === 'logged-out' && props.provider.loginStatus === 'unverified') return
       emit('login-status-changed', status)
     }
   } catch (error) {
-    console.warn(`Failed to check login status for ${props.provider.name}:`, error)
+    logger.warn(`Failed to check login status for ${props.provider.name}:`, error)
+  }
+}
+
+/**
+ * 页面可见性变化：后台定时器被节流，回到前台时立即复查登录状态
+ */
+const handleVisibilityChange = (): void => {
+  if (document.visibilityState === 'visible' && !isLoading.value) {
+    checkLoginStatus()
   }
 }
 
@@ -405,7 +423,7 @@ const markUnverifiedIfHasData = async(): Promise<void> => {
       emit('login-status-changed', 'unverified')
     }
   } catch (error) {
-    console.warn(`Failed to check session data for ${props.provider.name}:`, error)
+    logger.warn(`Failed to check session data for ${props.provider.name}:`, error)
   }
 }
 
@@ -450,7 +468,7 @@ const navigateTo = (url: string): void => {
 /**
  * 执行JavaScript代码
  */
-const executeScript = async(script: string): Promise<any> => {
+const executeScript = async(script: string): Promise<unknown> => {
   if (!webviewElement.value) {
     throw new Error('WebView not ready')
   }
@@ -467,12 +485,13 @@ const sendMessage = async(message: string): Promise<void> => {
   }
 
   try {
-    console.log('[WebView] Sending message:', message)
     const sendScript = getSendMessageScript(props.provider.id, message)
-    console.log('[WebView] Send script:', sendScript)
-    await webviewElement.value.executeJavaScript(sendScript)
+    const result = await webviewElement.value.executeJavaScript(sendScript)
+    if (result !== true) {
+      throw new Error('未找到输入框或发送按钮')
+    }
   } catch (error) {
-    console.error(`Failed to send message to ${props.provider.name}:`, error)
+    logger.error(`Failed to send message to ${props.provider.name}:`, error)
     throw error
   }
 }
@@ -481,12 +500,12 @@ const sendMessage = async(message: string): Promise<void> => {
  * 销毁WebView
  */
 const destroy = (): void => {
-  console.log(`[WebView] destroy ${props.provider.name} at ${new Date().toISOString()}`)
   // 清除定时器
   if (loginCheckTimer.value) {
     clearInterval(loginCheckTimer.value)
     loginCheckTimer.value = null
   }
+  clearSettleChecks()
 
   if (webviewElement.value) {
     const container = document.getElementById(webviewId.value)
@@ -501,10 +520,7 @@ const destroy = (): void => {
  * 手动创建WebView（用于按需加载）
  */
 const create = async(): Promise<void> => {
-  console.log(`Manual create WebView for ${props.provider.name}`)
-
   if (!webviewElement.value) {
-    console.log(`Creating WebView for ${props.provider.name}`)
     await markUnverifiedIfHasData()
 
     // 等待一小段时间确保DOM已经渲染
@@ -513,8 +529,6 @@ const create = async(): Promise<void> => {
     })
 
     createWebView()
-  } else {
-    console.log(`WebView already exists for ${props.provider.name}`)
   }
 }
 
@@ -531,7 +545,8 @@ defineExpose({
 
 // 生命周期
 onMounted(async() => {
-  console.log(`WebView mounted for ${props.provider.name}, autoLoad: ${props.autoLoad}`)
+  // 窗口从后台回到前台时立即复查一次：后台页面定时器会被节流，避免登录状态停留在旧值
+  document.addEventListener('visibilitychange', handleVisibilityChange)
 
   if (props.autoLoad) {
     // 分区已有数据时先标记待验证，再由页面检测更新真实状态
@@ -541,6 +556,7 @@ onMounted(async() => {
 })
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   destroy()
 })
 

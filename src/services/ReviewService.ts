@@ -2,9 +2,10 @@
  * AI评审服务 - 基于SummaryService扩展
  */
 
+import { logger } from '../utils/logger'
 import type { AIProvider } from '../types'
 import type { ReviewResult } from '../types/review'
-import { getLastMessageScript } from '../utils/GetLLMLastMessage'
+import { webViewClient } from './webview/WebViewClient'
 import { generateReviewPrompt } from '../utils/ReviewPrompts'
 import { useReviewStore } from '../stores/review'
 import { ElMessage } from 'element-plus'
@@ -56,22 +57,14 @@ export class ReviewService {
 
       for (const provider of targetProviders) {
         try {
-          const script = getLastMessageScript(provider.id)
-          if (!script) continue
+          if (!webViewClient.supportsLastMessage(provider.id)) continue
 
-          const result = await Promise.race([
-            window.electronAPI.executeScriptInWebView(provider.webviewId, script),
-            new Promise<never>((_resolve, reject) => {
-              setTimeout(() => reject(new Error('超时')), 10000)
-            })
-          ])
-
-          const content = typeof result === 'string' ? result : (result?.result || '')
+          const content = await webViewClient.getLastMessage(provider, 10000)
           if (content.trim()) {
             responses.push({ providerName: provider.name, content, providerId: provider.id })
           }
         } catch (error) {
-          console.warn(`收集 ${provider.name} 回答失败:`, error)
+          logger.warn(`收集 ${provider.name} 回答失败:`, error)
         }
         collected++
         reviewStore.setProgress('collecting', `正在收集AI回答 (${collected}/${targetProviders.length})`, collected, targetProviders.length)
@@ -88,8 +81,13 @@ export class ReviewService {
       const prompt = generateReviewPrompt(originalQuery, responses, promptTemplate)
 
       // 步骤3: 发送评审请求
-      const webviewId = `webview-${reviewerProviderId}`
-      await window.electronAPI.sendMessageToWebView(webviewId, prompt)
+      const sent = await webViewClient.sendMessage(reviewerProvider.webviewId, prompt, 30000)
+      if (!sent) {
+        const msg = '未找到输入框或发送按钮'
+        reviewStore.setProgress('error', msg)
+        ElMessage.error(msg)
+        return false
+      }
 
       // 步骤4: 构建评审结果
       const reviewResult: ReviewResult = {

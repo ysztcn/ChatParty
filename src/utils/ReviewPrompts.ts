@@ -2,6 +2,8 @@
  * AI评审提示词模板
  */
 
+import { renderPromptTemplate } from './promptTemplate'
+
 /** 综合评审模板 */
 const COMPREHENSIVE_REVIEW_PROMPT = `你是一个专业的AI回答评审专家。请对以下AI模型的回答进行严格评审。
 
@@ -53,7 +55,5 @@ export function generateReviewPrompt(
     .map((r, index) => `### AI ${index + 1}: ${r.providerName}\n${r.content}`)
     .join('\n\n---\n\n')
 
-  return prompt
-    .replace(/\{originalQuery\}/g, originalQuery)
-    .replace(/\{responses\}/g, formattedResponses)
+  return renderPromptTemplate(prompt, { originalQuery, responses: formattedResponses })
 }
