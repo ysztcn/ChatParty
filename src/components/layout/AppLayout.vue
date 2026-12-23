@@ -9,8 +9,13 @@
 
     <!-- 主内容区域：两个视图常驻，用 v-show 切换，避免路由切换卸载 Chat 导致 webview 重建 -->
     <main class="main-content">
-      <ChatView v-show="route.path === '/chat'" />
-      <SettingsView v-show="route.path === '/settings'" />
+      <template v-if="configReady">
+        <ChatView v-show="route.path === '/chat'" />
+        <SettingsView
+          v-if="hasVisitedSettings"
+          v-show="route.path === '/settings'"
+        />
+      </template>
     </main>
 
     <!-- 底部状态栏 -->
@@ -19,7 +24,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore, useLayoutStore } from '../../stores'
 import AppHeader from './AppHeader.vue'
@@ -30,6 +35,18 @@ import SettingsView from '../../views/Settings.vue'
 const route = useRoute()
 const appStore = useAppStore()
 const layoutStore = useLayoutStore()
+
+// 设置页首次访问时才挂载，避免启动时隐藏的设置页触发全量会话检查
+const hasVisitedSettings = ref(route.path === '/settings')
+watch(() => route.path, (path) => {
+  if (path === '/settings') {
+    hasVisitedSettings.value = true
+  }
+})
+
+defineProps<{
+  configReady: boolean
+}>()
 
 // 计算属性
 const isDarkMode = computed(() => appStore.isDarkMode)

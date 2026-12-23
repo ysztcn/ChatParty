@@ -172,11 +172,14 @@ export const flushConfigStorage = (): void => {
  * 写入配置项
  */
 export const setConfigValue = (key: string, value: unknown): void => {
-  cache[key] = value
+  // 先做 JSON 序列化，去掉 Vue 响应式 Proxy 等无法通过 IPC 结构化克隆的值
+  const serialized = JSON.stringify(value)
+  const normalized: unknown = serialized === undefined ? undefined : JSON.parse(serialized)
+  cache[key] = normalized
 
   if (!useAppStorage || !window.electronAPI) {
     try {
-      localStorage.setItem(key, JSON.stringify(value))
+      localStorage.setItem(key, serialized ?? 'undefined')
     } catch (error) {
       logger.error(`保存配置 ${key} 失败:`, error)
     }

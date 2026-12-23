@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node scripts/dev.js",
     "prod": "node scripts/prod.js",
+    "start": "node scripts/start.js",
     "build:prod": "node scripts/build-prod.js",
     "dev:vite": "vite",
     "build": "node scripts/bump-version.js && node scripts/clean-dist.js && vite build && electron-builder",

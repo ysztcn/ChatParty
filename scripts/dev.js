@@ -14,10 +14,10 @@ console.log('')
 // 设置环境变量
 process.env.NODE_ENV = 'development'
 
-// 启动 Vite 开发服务器
-const viteProcess = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['exec', '--no', 'vite'], {
+// 直接调用 vite.js，避免 npm/shell 启动开销
+const viteBin = path.join(process.cwd(), 'node_modules', 'vite', 'bin', 'vite.js')
+const viteProcess = spawn(process.execPath, [viteBin], {
   stdio: 'inherit',
-  shell: true,
   cwd: process.cwd()
 })
 

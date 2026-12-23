@@ -55,6 +55,7 @@ import { getSendMessageScript } from '@/providers/scripts/send'
 import { getLoginCheckScript } from '@/providers/scripts/loginCheck'
 import { getProviderCapabilities, resolveOriginalProviderId } from '@/providers/registry'
 import { getConfigValue } from '@/utils/configStorage'
+import { webviewLoadQueue } from '@/utils/webviewLoadQueue'
 
 // Props
 interface Props {
@@ -97,6 +98,22 @@ const currentUrl = ref('')
 const settleCheckTimers: ReturnType<typeof setTimeout>[] = []
 const SETTLE_CHECK_DELAYS = [1000, 2500, 5000, 9000, 15000, 22000]
 const SETTLE_FINAL_DELAY = 30000
+const LOAD_SLOT_TIMEOUT_MS = 20000
+
+// 加载队列槽位：加载完成/失败/超时后释放，让后续排队的 webview 开始加载
+let releaseLoadSlot: (() => void) | null = null
+let loadSlotTimer: ReturnType<typeof setTimeout> | null = null
+
+const finishLoadSlot = (): void => {
+  if (loadSlotTimer) {
+    clearTimeout(loadSlotTimer)
+    loadSlotTimer = null
+  }
+  if (releaseLoadSlot) {
+    releaseLoadSlot()
+    releaseLoadSlot = null
+  }
+}
 
 // 计算属性
 const webviewId = computed(() => `webview-${props.provider.id}`)
@@ -116,6 +133,17 @@ const createWebView = async(): Promise<void> => {
   const container = document.getElementById(webviewId.value)
   if (!container) {
     logger.error(`WebView container not found: ${webviewId.value}`)
+    return
+  }
+
+  // 限制同时加载的 webview 数量，避免启动时多个站点同时争抢 CPU/网络
+  finishLoadSlot()
+  releaseLoadSlot = await webviewLoadQueue.acquire()
+  loadSlotTimer = setTimeout(finishLoadSlot, LOAD_SLOT_TIMEOUT_MS)
+
+  // 等待队列期间组件可能已卸载
+  if (!document.getElementById(webviewId.value)) {
+    finishLoadSlot()
     return
   }
 
@@ -297,11 +325,16 @@ const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
       retryCount.value = 0
       emit('loading', false)
       emit('ready')
+      finishLoadSlot()
 
       // 检查登录状态，并在首屏渲染完成后再复查几次（SPA 首屏渲染慢）
       // 首次检测按稳定期处理：分区已有数据的「待验证」不会被过早的未登录判定覆盖
       checkLoginStatus(true)
       scheduleSettleChecks()
+      window.electronAPI?.send('startup-timing', {
+        label: `webview-ready:${props.provider.id}`,
+        elapsedMs: Math.round(performance.now())
+      })
 
       // 设置定期检查登录状态（每60秒，页面不可见时跳过）
       if (!loginCheckTimer.value) {
@@ -319,8 +352,12 @@ const bindWebViewEvents = (webview: Electron.WebviewTag): void => {
 
   // 页面加载失败
   webview.addEventListener('did-fail-load', (event) => {
-    if (event.errorCode === -3) return // 用户取消加载，忽略
+    if (event.errorCode === -3) {
+      finishLoadSlot()
+      return // 用户取消加载，忽略
+    }
 
+    finishLoadSlot()
     isLoading.value = false
     hasError.value = true
     // errorMessage.value = `加载失败: ${event.errorDescription || '未知错误'}`
@@ -391,6 +428,11 @@ const checkLoginStatus = async(settling = false): Promise<void> => {
       status = result ? 'logged-in' : 'logged-out'
     }
 
+    if (status === 'logged-in') {
+      // 已确认登录后停止后续稳定期复查，避免启动阶段重复注入脚本
+      clearSettleChecks()
+    }
+
     if (status !== props.provider.loginStatus) {
       // 稳定期内已标记「待验证」时，不因过早的未登录判定而闪回未登录，等复查确认
       if (settling && status === 'logged-out' && props.provider.loginStatus === 'unverified') return
@@ -415,10 +457,14 @@ const handleVisibilityChange = (): void => {
  */
 const markUnverifiedIfHasData = async(): Promise<void> => {
   if (!window.electronAPI) return
-  if (props.provider.loginStatus === 'logged-in' || props.provider.loginStatus === 'unverified') return
+  const readLoginStatus = (): LoginStatus | undefined => props.provider.loginStatus
+  if (readLoginStatus() === 'logged-in' || readLoginStatus() === 'unverified') return
 
   try {
     const result = await window.electronAPI.checkSession({ providerId: originalProviderId.value })
+    // IPC 返回期间登录检测可能已更新状态，避免旧结果覆盖
+    const currentStatus = readLoginStatus()
+    if (currentStatus === 'logged-in' || currentStatus === 'unverified') return
     if (result.hasCookies) {
       emit('login-status-changed', 'unverified')
     }
@@ -500,6 +546,8 @@ const sendMessage = async(message: string): Promise<void> => {
  * 销毁WebView
  */
 const destroy = (): void => {
+  finishLoadSlot()
+
   // 清除定时器
   if (loginCheckTimer.value) {
     clearInterval(loginCheckTimer.value)
@@ -521,14 +569,11 @@ const destroy = (): void => {
  */
 const create = async(): Promise<void> => {
   if (!webviewElement.value) {
-    await markUnverifiedIfHasData()
-
-    // 等待一小段时间确保DOM已经渲染
-    await new Promise((resolve) => {
-      setTimeout(resolve, 100)
+    // 会话数据检查与页面加载并行，不阻塞首屏
+    markUnverifiedIfHasData().catch((error) => {
+      logger.warn(`Failed to check session data for ${props.provider.name}:`, error)
     })
-
-    createWebView()
+    await createWebView()
   }
 }
 
@@ -549,9 +594,13 @@ onMounted(async() => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
 
   if (props.autoLoad) {
-    // 分区已有数据时先标记待验证，再由页面检测更新真实状态
-    await markUnverifiedIfHasData()
-    createWebView()
+    // 分区已有数据时并行标记待验证，不阻塞页面加载
+    markUnverifiedIfHasData().catch((error) => {
+      logger.warn(`Failed to check session data for ${props.provider.name}:`, error)
+    })
+    createWebView().catch((error) => {
+      logger.error(`Failed to create webview for ${props.provider.name}:`, error)
+    })
   }
 })
 

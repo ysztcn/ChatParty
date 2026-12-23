@@ -5,9 +5,14 @@
 
 import { logger } from '../logger'
 import { app, session, Session } from 'electron'
+import type { Cookie, CookiesSetDetails } from 'electron'
 import { promises as fs } from 'fs'
 import { join } from 'path'
 import { EventEmitter } from 'events'
+
+// Mimo 登录态依赖无过期时间的会话 Cookie，Chromium 不会把会话 Cookie 写入磁盘；
+// 补上过期时间后由 persist 分区持久化，避免应用重启后登录态丢失
+const MIMO_SESSION_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
 // Grok会话统一UA：与主进程web-contents-created钩子、renderer注入保持一致
 export const GROK_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -89,6 +94,11 @@ export class SessionManager extends EventEmitter {
       this.configureGeminiSession(electronSession)
     }
 
+    // Mimo 的会话 Cookie 持久化
+    if (providerId === 'mimo') {
+      this.configureMimoSession(electronSession)
+    }
+
     // 针对Grok的配置：修正UA与Client Hints品牌不一致（会被Cloudflare Turnstile判定为自动化环境）
     if (providerId === 'grok') {
       this.configureCloudflareSession(electronSession, 'grok', [
@@ -156,6 +166,47 @@ export class SessionManager extends EventEmitter {
         callback({ requestHeaders: details.requestHeaders })
       }
     )
+  }
+
+  /**
+   * 配置Mimo会话：把站点写入的会话 Cookie 转为持久 Cookie
+   */
+  private configureMimoSession(electronSession: Session): void {
+    electronSession.cookies.on('changed', (_event, cookie, _cause, removed) => {
+      if (removed || !cookie.session) return
+      this.persistMimoSessionCookie(electronSession, cookie)
+    })
+  }
+
+  /**
+   * 为会话 Cookie 补上过期时间并立即落盘
+   */
+  private async persistMimoSessionCookie(electronSession: Session, cookie: Cookie): Promise<void> {
+    try {
+      const domain = cookie.domain ?? ''
+      const host = domain.replace(/^\./, '')
+      if (!host) return
+
+      const details: CookiesSetDetails = {
+        url: `${cookie.secure ? 'https' : 'http'}://${host}${cookie.path || '/'}`,
+        name: cookie.name,
+        value: cookie.value,
+        path: cookie.path || '/',
+        secure: cookie.secure,
+        httpOnly: cookie.httpOnly,
+        sameSite: cookie.sameSite,
+        expirationDate: Math.floor(Date.now() / 1000) + MIMO_SESSION_COOKIE_MAX_AGE_SECONDS
+      }
+      // domain 带前导点时是域 Cookie，不带时保持 host-only，避免扩大作用域
+      if (domain.startsWith('.')) {
+        details.domain = domain
+      }
+
+      await electronSession.cookies.set(details)
+      await electronSession.cookies.flushStore()
+    } catch (error) {
+      logger.warn(`[SessionManager] Failed to persist Mimo session cookie ${cookie.domain ?? ''}:`, error)
+    }
   }
 
   /**

@@ -11,6 +11,9 @@ export const logger = {
       console.log(LOG_PREFIX, ...args)
     }
   },
+  info(...args: unknown[]): void {
+    console.log(LOG_PREFIX, ...args)
+  },
   warn(...args: unknown[]): void {
     console.warn(LOG_PREFIX, ...args)
   },

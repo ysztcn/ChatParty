@@ -1,5 +1,5 @@
 import { logger } from './logger'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { WindowManager } from './managers/WindowManager'
 import {
   SessionManager, GROK_USER_AGENT, GEMINI_USER_AGENT, GEMINI_USER_AGENT_METADATA
@@ -20,6 +20,11 @@ interface UserAgentMetadata {
   model: string
   mobile: boolean
   wow64: boolean
+}
+
+interface StartupTimingPayload {
+  label?: string
+  elapsedMs?: number
 }
 
 /**
@@ -123,13 +128,16 @@ async function initializeApp(): Promise<void> {
     ipcHandler = new IPCHandler(windowManager, sessionManager)
 
     // 清理旧版本的加密快照目录和密钥（快照子系统已移除）
-    await sessionManager.cleanupLegacySessionFiles()
+    sessionManager.cleanupLegacySessionFiles().catch((error) => {
+      logger.warn('[Startup] Failed to cleanup legacy session files:', error)
+    })
 
     // 创建主窗口
     const mainWindow = await windowManager.createMainWindow()
+    logger.info(`[Startup] main window created at ${Math.round(process.uptime() * 1000)}ms`)
 
-    // 开发环境自动打开主窗口 DevTools，方便查看渲染进程日志
-    if (process.env.NODE_ENV === 'development') {
+    // 开发环境按需打开 DevTools（默认关闭，避免拖慢启动）
+    if (process.env.NODE_ENV === 'development' && process.env.OPEN_DEVTOOLS === '1') {
       mainWindow.webContents.openDevTools()
     }
 
@@ -156,7 +164,21 @@ function setupEventListeners(): void {
 /**
  * 应用准备就绪时初始化
  */
+ipcMain.on('startup-timing', (_event, payload: StartupTimingPayload) => {
+  if (!payload || typeof payload.label !== 'string') return
+  const rendererMs = Math.round(payload.elapsedMs ?? 0)
+  logger.info(
+    `[Startup] ${payload.label}: ${Math.round(process.uptime() * 1000)}ms`
+    + ` (renderer ${rendererMs}ms)`
+  )
+})
+
+ipcMain.on('renderer-runtime-error', (_event, payload: { message?: string; stack?: string }) => {
+  logger.error(`[RendererError] ${payload?.message ?? 'unknown'}\n${payload?.stack ?? ''}`)
+})
+
 app.whenReady().then(() => {
+  logger.info(`[Startup] app ready at ${Math.round(process.uptime() * 1000)}ms`)
   initializeApp()
   app.on('activate', async() => {
     // 在 macOS 上，当点击 dock 图标并且没有其他窗口打开时，

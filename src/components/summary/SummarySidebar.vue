@@ -105,7 +105,7 @@
         </div>
         <div class="ai-card-container">
           <AICard
-            v-if="provider"
+            v-if="provider && !isCollapsed"
             :key="summaryProviderId"
             :provider="provider"
             :config="cardConfig"

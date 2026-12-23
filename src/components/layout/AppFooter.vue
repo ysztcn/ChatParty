@@ -34,7 +34,7 @@
         :class="{ online: isOnline }"
       >
         <el-icon>
-          <component :is="isOnline ? 'Connection' : 'Disconnect'" />
+          <component :is="isOnline ? Connection : SwitchButton" />
         </el-icon>
         <span>{{ isOnline ? '在线' : '离线' }}</span>
       </div>
@@ -47,7 +47,7 @@ import {
   computed, ref, onMounted, onUnmounted
 } from 'vue'
 import {
-  Loading, Monitor
+  Loading, Monitor, Connection, SwitchButton
 } from '@element-plus/icons-vue'
 import { useAppStore, useChatStore } from '../../stores'
 

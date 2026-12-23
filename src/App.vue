@@ -1,18 +1,20 @@
 <template>
   <div id="app">
-    <AppLayout>
-      <router-view />
-    </AppLayout>
+    <AppLayout :config-ready="isConfigReady" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import AppLayout from './components/layout/AppLayout.vue'
 import { useAppStore, useLayoutStore } from './stores'
+import { initializeConfigStorage } from './utils/configStorage'
 
 const appStore = useAppStore()
 const layoutStore = useLayoutStore()
+
+// 配置存储就绪后才挂载聊天与设置视图，壳层先显示
+const isConfigReady = ref(false)
 
 // 显示布局监听（应用级常驻，避免在设置页等路由下收不到全屏切换）
 let offDisplayLayout: (() => void) | null = null
@@ -25,6 +27,13 @@ onMounted(async() => {
       layoutStore.updateDisplayLayout(layout)
     })
   }
+
+  await initializeConfigStorage()
+  isConfigReady.value = true
+  window.electronAPI?.send('startup-timing', {
+    label: 'config-ready',
+    elapsedMs: Math.round(performance.now())
+  })
 
   await appStore.initializeApp()
   // 加载布局配置，确保列数等设置在应用启动时被正确恢复

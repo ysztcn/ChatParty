@@ -8,6 +8,7 @@ import {
 } from 'electron'
 import { join } from 'path'
 import { EventEmitter } from 'events'
+import { logger } from '../logger'
 
 /**
  * 窗口配置接口
@@ -434,6 +435,7 @@ export class WindowManager extends EventEmitter {
     // 窗口准备显示
     window.once('ready-to-show', () => {
       window.show()
+      logger.info(`[Startup] window ready-to-show at ${Math.round(process.uptime() * 1000)}ms`)
       this.emit('window-ready', { id })
     })
 
